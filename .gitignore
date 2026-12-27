@@ -6,3 +6,7 @@ out
 !.env.example
 *.tsbuildinfo
 next-env.d.ts
+AGENTS.md
+BACKUP.md
+PROGRESS.md
+SECURITY-PROGRESS.md
