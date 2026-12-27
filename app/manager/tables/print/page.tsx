@@ -17,12 +17,23 @@ export default async function PrintTablesPage() {
   const proto = rawProto === 'https' || rawProto === 'http' ? rawProto : host.startsWith('localhost') ? 'http' : 'https';
   const appOrigin = process.env.NEXT_PUBLIC_APP_URL?.replace(/\/+$/, '') || `${proto}://${host}`;
 
-  const { data } = await (admin as any)
+  let { data, error } = await (admin as any)
     .from('tables')
     .select('id, label')
     .eq('restaurant_id', staff.restaurant_id!)
     .eq('is_active', true)
+    .is('deleted_at', null)
     .order('label', { ascending: true });
+
+  // Safe fallback if migration 0008_table_soft_delete.sql is not yet applied.
+  if (error?.code === '42703') {
+    ({ data } = await (admin as any)
+      .from('tables')
+      .select('id, label')
+      .eq('restaurant_id', staff.restaurant_id!)
+      .eq('is_active', true)
+      .order('label', { ascending: true }));
+  }
 
   return (
     <div className="space-y-6">

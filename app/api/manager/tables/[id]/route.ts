@@ -59,13 +59,24 @@ export async function PATCH(
   }
 
   const admin = createAdminSupabase();
-  const { data: table, error } = await (admin as any)
+  let { data: table, error } = await (admin as any)
     .from('tables')
     .update(patch)
     .eq('id', id)
     .eq('restaurant_id', auth.staff.restaurant_id!)
+    .is('deleted_at', null)
     .select('id, label, qr_token_rotated_at, is_active, accepts_scans')
     .single();
+
+  if (error?.code === '42703') {
+    ({ data: table, error } = await (admin as any)
+      .from('tables')
+      .update(patch)
+      .eq('id', id)
+      .eq('restaurant_id', auth.staff.restaurant_id!)
+      .select('id, label, qr_token_rotated_at, is_active, accepts_scans')
+      .single());
+  }
 
   if (error || !table) {
     return NextResponse.json({ error: 'Table not found or update failed.' }, { status: 404 });
@@ -128,13 +139,46 @@ export async function DELETE(
   ]);
 
   if ((ordersRes.count ?? 0) > 0 || (paymentsRes.count ?? 0) > 0) {
-    return NextResponse.json(
-      {
-        error:
-          'This table has past orders or payments and cannot be removed. Disable it instead to keep sales history intact.',
-      },
-      { status: 409 }
-    );
+    // Soft-delete tables with past orders/payments so sales history and FKs stay intact.
+    const nowIso = new Date().toISOString();
+    const { error: archiveErr } = await (admin as any)
+      .from('tables')
+      .update({ is_active: false, accepts_scans: false, deleted_at: nowIso })
+      .eq('id', id)
+      .eq('restaurant_id', auth.staff.restaurant_id!);
+
+    if (archiveErr?.code === '42703') {
+      return NextResponse.json(
+        {
+          error:
+            'Run migration 0008_table_soft_delete.sql in Supabase SQL Editor to remove tables with past orders.',
+        },
+        { status: 503 }
+      );
+    }
+    if (archiveErr) {
+      return NextResponse.json({ error: 'Could not remove table.' }, { status: 500 });
+    }
+
+    await (admin as any)
+      .from('table_sessions')
+      .update({ status: 'closed', closed_by: auth.staff.user_id, closed_at: nowIso })
+      .eq('restaurant_id', auth.staff.restaurant_id!)
+      .eq('table_id', id)
+      .in('status', ['pending_acceptance', 'active']);
+
+    await logAudit({
+      restaurantId: auth.staff.restaurant_id,
+      actorUserId: auth.staff.user_id,
+      actorRole: 'manager',
+      action: 'table_archived',
+      entityType: 'table',
+      entityId: id,
+      metadata: { label: table.label, archivedWithHistory: true },
+      req,
+    });
+
+    return NextResponse.json({ deletedId: id, archived: true });
   }
 
   const { error: delErr } = await (admin as any)

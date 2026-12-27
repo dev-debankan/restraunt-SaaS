@@ -321,8 +321,8 @@ export function ManagerTablesClient({
                     Remove table {t.label}?
                   </p>
                   <p className="mt-1 text-xs text-red-800">
-                    This deletes the table listing and revokes its QR code. Tables with past orders
-                    must be disabled instead.
+                    Removes the table listing and revokes its QR code. Any past orders stay
+                    archived for sales reporting.
                   </p>
                   <div className="mt-2.5 flex gap-2">
                     <button

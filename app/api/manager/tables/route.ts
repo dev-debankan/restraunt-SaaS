@@ -12,11 +12,21 @@ export async function GET(req: Request) {
   if (limited) return limited;
 
   const admin = createAdminSupabase();
-  const { data, error } = await (admin as any)
+  let { data, error } = await (admin as any)
     .from('tables')
     .select('id, label, qr_token_rotated_at, is_active, accepts_scans, created_at')
     .eq('restaurant_id', auth.staff.restaurant_id!)
+    .is('deleted_at', null)
     .order('label', { ascending: true });
+
+  // Safe fallback if migration 0008_table_soft_delete.sql is not yet applied.
+  if (error?.code === '42703') {
+    ({ data, error } = await (admin as any)
+      .from('tables')
+      .select('id, label, qr_token_rotated_at, is_active, accepts_scans, created_at')
+      .eq('restaurant_id', auth.staff.restaurant_id!)
+      .order('label', { ascending: true }));
+  }
 
   if (error) {
     return NextResponse.json({ error: 'Could not load tables.' }, { status: 500 });
