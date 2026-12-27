@@ -43,6 +43,10 @@ export function ManagerTablesClient({
   const [freshTokens, setFreshTokens] = useState<Record<string, string>>({});
   const [newLabel, setNewLabel] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{
+    id: string;
+    type: 'rotate' | 'remove';
+  } | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -53,6 +57,16 @@ export function ManagerTablesClient({
   function rememberToken(id: string, token: string) {
     setFreshTokens((prev) => {
       const next = { ...prev, [id]: token };
+      saveSessionTokens(next);
+      return next;
+    });
+  }
+
+  function forgetToken(id: string) {
+    setFreshTokens((prev) => {
+      if (!(id in prev)) return prev;
+      const next = { ...prev };
+      delete next[id];
       saveSessionTokens(next);
       return next;
     });
@@ -105,9 +119,32 @@ export function ManagerTablesClient({
       if (!res.ok) setError(json.error || 'Update failed.');
       else {
         if (json.table?.qr_token) rememberToken(json.table.id, json.table.qr_token);
+        if (payload.rotate === true) setConfirmAction(null);
         setMessage(doneMsg);
       }
       await refresh();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function removeTable(t: TableRow) {
+    setBusyId(t.id);
+    setError(null);
+    setMessage(null);
+    try {
+      const res = await fetch(`/api/manager/tables/${t.id}`, {
+        method: 'DELETE',
+      });
+      const json = (await res.json()) as { error?: string; deletedId?: string };
+      if (!res.ok) {
+        setError(json.error || 'Could not remove table.');
+      } else {
+        forgetToken(t.id);
+        setConfirmAction(null);
+        setTables((prev) => prev.filter((item) => item.id !== t.id));
+        setMessage(`Removed table ${t.label}.`);
+      }
     } finally {
       setBusyId(null);
     }
@@ -188,7 +225,11 @@ export function ManagerTablesClient({
                   type="button"
                   disabled={busyId === t.id}
                   onClick={() =>
-                    updateTable(t.id, { rotate: true }, `Rotated QR for ${t.label}. Old link revoked.`)
+                    setConfirmAction((prev) =>
+                      prev?.id === t.id && prev.type === 'rotate'
+                        ? null
+                        : { id: t.id, type: 'rotate' }
+                    )
                   }
                   className="min-h-10 rounded-lg border border-stone-300 px-2 text-xs font-medium text-stone-900 hover:bg-stone-50 disabled:opacity-50"
                 >
@@ -209,20 +250,99 @@ export function ManagerTablesClient({
                   {t.accepts_scans ? 'Close table QR' : 'Open table'}
                 </button>
               </div>
-              <button
-                type="button"
-                disabled={busyId === t.id}
-                onClick={() =>
-                  updateTable(
-                    t.id,
-                    { is_active: !t.is_active },
-                    `${t.label} ${t.is_active ? 'disabled' : 'enabled'}.`
-                  )
-                }
-                className="mt-2 min-h-9 w-full rounded-lg border border-stone-200 px-2 text-xs text-stone-700 hover:bg-stone-50 disabled:opacity-50"
-              >
-                {t.is_active ? 'Disable table' : 'Enable table'}
-              </button>
+              <div className="mt-2 grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  disabled={busyId === t.id}
+                  onClick={() =>
+                    updateTable(
+                      t.id,
+                      { is_active: !t.is_active },
+                      `${t.label} ${t.is_active ? 'disabled' : 'enabled'}.`
+                    )
+                  }
+                  className="min-h-9 rounded-lg border border-stone-200 px-2 text-xs text-stone-700 hover:bg-stone-50 disabled:opacity-50"
+                >
+                  {t.is_active ? 'Disable table' : 'Enable table'}
+                </button>
+                <button
+                  type="button"
+                  disabled={busyId === t.id}
+                  onClick={() =>
+                    setConfirmAction((prev) =>
+                      prev?.id === t.id && prev.type === 'remove'
+                        ? null
+                        : { id: t.id, type: 'remove' }
+                    )
+                  }
+                  className="min-h-9 rounded-lg border border-red-200 bg-white px-2 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-50"
+                >
+                  Remove table
+                </button>
+              </div>
+
+              {confirmAction?.id === t.id && confirmAction.type === 'rotate' ? (
+                <div className="mt-3 rounded-lg border border-amber-300 bg-amber-50 p-3 text-left">
+                  <p className="text-xs font-medium text-amber-950">
+                    Are you sure you want to change the QR for table {t.label}?
+                  </p>
+                  <p className="mt-1 text-xs text-amber-900">
+                    The previous printed QR will stop working immediately.
+                  </p>
+                  <div className="mt-2.5 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={busyId === t.id}
+                      onClick={() =>
+                        updateTable(
+                          t.id,
+                          { rotate: true },
+                          `Rotated QR for ${t.label}. Old link revoked.`
+                        )
+                      }
+                      className="min-h-9 flex-1 rounded-lg bg-[var(--accent)] px-2.5 text-xs font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+                    >
+                      {busyId === t.id ? 'Rotating...' : 'Yes, rotate QR'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmAction(null)}
+                      className="min-h-9 rounded-lg border border-stone-300 bg-white px-3 text-xs font-medium text-stone-700 hover:bg-stone-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              {confirmAction?.id === t.id && confirmAction.type === 'remove' ? (
+                <div className="mt-3 rounded-lg border border-red-200 bg-red-50 p-3 text-left">
+                  <p className="text-xs font-medium text-red-950">
+                    Remove table {t.label}?
+                  </p>
+                  <p className="mt-1 text-xs text-red-800">
+                    This deletes the table listing and revokes its QR code. Tables with past orders
+                    must be disabled instead.
+                  </p>
+                  <div className="mt-2.5 flex gap-2">
+                    <button
+                      type="button"
+                      disabled={busyId === t.id}
+                      onClick={() => removeTable(t)}
+                      className="min-h-9 flex-1 rounded-lg bg-red-700 px-2.5 text-xs font-medium text-white hover:bg-red-800 disabled:opacity-50"
+                    >
+                      {busyId === t.id ? 'Removing...' : 'Yes, remove'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfirmAction(null)}
+                      className="min-h-9 rounded-lg border border-stone-300 bg-white px-3 text-xs font-medium text-stone-700 hover:bg-stone-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : null}
               {url ? (
                 <a
                   href={url}

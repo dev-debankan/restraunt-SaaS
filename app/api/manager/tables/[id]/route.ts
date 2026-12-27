@@ -86,3 +86,85 @@ export async function PATCH(
     table: newRawToken ? { ...table, qr_token: newRawToken } : table,
   });
 }
+
+export async function DELETE(
+  req: Request,
+  context: { params: Promise<{ id: string }> }
+) {
+  const auth = await requireStaff(['manager']);
+  if ('response' in auth) return auth.response;
+  const limited = await enforceRateLimit(req, 'mgr_tables_delete', 20, 60, auth.staff.user_id);
+  if (limited) return limited;
+
+  const { id } = await context.params;
+  if (!isValidUuid(id)) {
+    return NextResponse.json({ error: 'Invalid table id.' }, { status: 400 });
+  }
+
+  const admin = createAdminSupabase();
+  const { data: table, error: fetchErr } = await (admin as any)
+    .from('tables')
+    .select('id, label')
+    .eq('id', id)
+    .eq('restaurant_id', auth.staff.restaurant_id!)
+    .single();
+
+  if (fetchErr || !table) {
+    return NextResponse.json({ error: 'Table not found.' }, { status: 404 });
+  }
+
+  // Prevent removing tables referenced by historical orders or payments (ON DELETE RESTRICT).
+  const [ordersRes, paymentsRes] = await Promise.all([
+    (admin as any)
+      .from('orders')
+      .select('id', { count: 'exact', head: true })
+      .eq('restaurant_id', auth.staff.restaurant_id!)
+      .eq('table_id', id),
+    (admin as any)
+      .from('payments')
+      .select('id', { count: 'exact', head: true })
+      .eq('restaurant_id', auth.staff.restaurant_id!)
+      .eq('table_id', id),
+  ]);
+
+  if ((ordersRes.count ?? 0) > 0 || (paymentsRes.count ?? 0) > 0) {
+    return NextResponse.json(
+      {
+        error:
+          'This table has past orders or payments and cannot be removed. Disable it instead to keep sales history intact.',
+      },
+      { status: 409 }
+    );
+  }
+
+  const { error: delErr } = await (admin as any)
+    .from('tables')
+    .delete()
+    .eq('id', id)
+    .eq('restaurant_id', auth.staff.restaurant_id!);
+
+  if (delErr) {
+    return NextResponse.json(
+      {
+        error:
+          delErr.code === '23503'
+            ? 'This table has past orders or payments and cannot be removed. Disable it instead.'
+            : 'Could not remove table.',
+      },
+      { status: delErr.code === '23503' ? 409 : 500 }
+    );
+  }
+
+  await logAudit({
+    restaurantId: auth.staff.restaurant_id,
+    actorUserId: auth.staff.user_id,
+    actorRole: 'manager',
+    action: 'table_deleted',
+    entityType: 'table',
+    entityId: id,
+    metadata: { label: table.label },
+    req,
+  });
+
+  return NextResponse.json({ deletedId: id });
+}
