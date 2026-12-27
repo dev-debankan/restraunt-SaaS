@@ -10,6 +10,9 @@ export function MfaClient() {
   const [loading, setLoading] = useState(true);
   const [factorId, setFactorId] = useState<string | null>(null);
   const [totpUri, setTotpUri] = useState<string | null>(null);
+  const [totpQrCode, setTotpQrCode] = useState<string | null>(null);
+  const [totpSecret, setTotpSecret] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   const [code, setCode] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -23,6 +26,15 @@ export function MfaClient() {
         if (verified) {
           setFactorId(verified.id);
         } else {
+          // Remove stale unverified factors so refreshing /mfa always yields a fresh QR code.
+          const stale =
+            factors?.all?.filter(
+              (f) => f.factor_type === 'totp' && f.status !== 'verified'
+            ) ?? [];
+          for (const f of stale) {
+            await supabase.auth.mfa.unenroll({ factorId: f.id });
+          }
+
           const { data: enrolled, error: enErr } = await supabase.auth.mfa.enroll({
             factorType: 'totp',
             friendlyName: 'Super Admin Authenticator',
@@ -30,8 +42,16 @@ export function MfaClient() {
           if (enErr || !enrolled) {
             setError('Could not start two-factor setup.');
           } else {
-            setFactorId(enrolled.id);
-            setTotpUri(enrolled.totp.uri);
+          const rawQr = enrolled.totp.qr_code || '';
+          const qrDataUrl = rawQr
+            ? rawQr.startsWith('data:')
+              ? rawQr
+              : `data:image/svg+xml;utf8,${encodeURIComponent(rawQr)}`
+            : null;
+          setFactorId(enrolled.id);
+          setTotpUri(enrolled.totp.uri);
+          setTotpQrCode(qrDataUrl);
+          setTotpSecret(enrolled.totp.secret || null);
           }
         }
       } catch {
@@ -41,6 +61,17 @@ export function MfaClient() {
       }
     })();
   }, []);
+
+  async function copySecret() {
+    if (!totpSecret) return;
+    try {
+      await navigator.clipboard.writeText(totpSecret);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setCopied(false);
+    }
+  }
 
   async function verify(e: React.FormEvent) {
     e.preventDefault();
@@ -70,12 +101,43 @@ export function MfaClient() {
 
   return (
     <form onSubmit={verify} className="mt-6 space-y-4">
-      {totpUri ? (
+      {totpQrCode || totpUri ? (
         <div className="flex flex-col items-center rounded-xl border border-stone-200 bg-stone-50 p-4 text-center">
           <p className="mb-3 text-xs text-stone-700">
-            Scan this QR code in your authenticator app (Google Authenticator / 1Password / Authy).
+            Open Google Authenticator, 1Password, or Authy and scan this QR code inside the app.
           </p>
-          <QrCode value={totpUri} size={180} label="Two-factor authenticator QR code" />
+          {totpQrCode ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={totpQrCode}
+              alt="Two-factor authenticator QR code"
+              width={200}
+              height={200}
+              className="block h-[200px] w-[200px] rounded-md border border-stone-200 bg-white p-2"
+            />
+          ) : totpUri ? (
+            <QrCode value={totpUri} size={200} label="Two-factor authenticator QR code" />
+          ) : null}
+
+          {totpSecret ? (
+            <div className="mt-3 w-full rounded-lg border border-stone-200 bg-white px-3 py-2.5 text-left">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-stone-500">
+                  Or enter setup key manually
+                </span>
+                <button
+                  type="button"
+                  onClick={copySecret}
+                  className="text-xs font-medium text-[var(--accent)] hover:underline"
+                >
+                  {copied ? 'Copied' : 'Copy key'}
+                </button>
+              </div>
+              <p className="mt-1 break-all font-mono text-xs tracking-wider text-stone-900 select-all">
+                {totpSecret}
+              </p>
+            </div>
+          ) : null}
         </div>
       ) : (
         <p className="text-sm text-stone-600">

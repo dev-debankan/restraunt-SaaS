@@ -248,12 +248,14 @@ function makeBaseMatrix(spec: VersionSpec): { modules: Int8Array; isFunc: Uint8A
 function writeFormatInfo(modules: Int8Array, size: number, mask: number): void {
   // ECC level M = 00
   const fmt = bchFormatInfo(0b00, mask);
-  for (let i = 0; i <= 5; i++) modules[8 * size + i] = (fmt >>> i) & 1;
-  modules[8 * size + 7] = (fmt >>> 6) & 1;
+  // Copy 1 (top-left): bits 0..5 down col 8, bit 6 at (7,8), bit 7 at (8,8), bit 8 at (8,7), bits 9..14 left along row 8.
+  for (let i = 0; i <= 5; i++) modules[i * size + 8] = (fmt >>> i) & 1;
+  modules[7 * size + 8] = (fmt >>> 6) & 1;
   modules[8 * size + 8] = (fmt >>> 7) & 1;
-  modules[7 * size + 8] = (fmt >>> 8) & 1;
-  for (let i = 9; i < 15; i++) modules[(14 - i) * size + 8] = (fmt >>> i) & 1;
+  modules[8 * size + 7] = (fmt >>> 8) & 1;
+  for (let i = 9; i < 15; i++) modules[8 * size + (14 - i)] = (fmt >>> i) & 1;
 
+  // Copy 2 (top-right + bottom-left): bits 0..7 left along row 8, bits 8..14 down col 8.
   for (let i = 0; i < 8; i++) modules[8 * size + (size - 1 - i)] = (fmt >>> i) & 1;
   for (let i = 8; i < 15; i++) modules[(size - 15 + i) * size + 8] = (fmt >>> i) & 1;
   modules[(size - 8) * size + 8] = 1;
