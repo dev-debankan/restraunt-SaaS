@@ -95,6 +95,20 @@ export async function setMenuInCache(restaurantId: string, menu: CachedMenu): Pr
   }
 }
 
+export async function deleteMenuCache(restaurantId: string): Promise<boolean> {
+  const key = menuKey(restaurantId);
+  try {
+    if (!isRedisConfigured()) {
+      devMenuFallback.delete(key);
+      return true;
+    }
+    await redisCommand<number>(['DEL', key]);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function getRateLimitCount(bucket: string): Promise<number> {
   const key = rateKey(bucket);
   if (!isRedisConfigured()) {

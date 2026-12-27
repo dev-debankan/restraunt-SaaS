@@ -47,6 +47,8 @@ export function AdminDashboardClient({
   const [managerPassword, setManagerPassword] = useState('');
 
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [confirmDeleteName, setConfirmDeleteName] = useState('');
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [tempCreds, setTempCreds] = useState<{ email: string; password: string } | null>(null);
@@ -169,6 +171,30 @@ export function AdminDashboardClient({
         if (json.spreadsheetUrl) window.open(json.spreadsheetUrl, '_blank', 'noopener,noreferrer');
       }
       await refresh();
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function deleteRestaurant(r: RestaurantRow) {
+    setBusyId(`${r.id}-delete`);
+    setMessage(null);
+    setError(null);
+    try {
+      const res = await fetch(`/api/admin/restaurants/${r.id}`, {
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ confirmName: confirmDeleteName }),
+      });
+      const json = (await res.json()) as { error?: string; deletedId?: string };
+      if (!res.ok) {
+        setError(json.error || 'Could not delete restaurant.');
+        return;
+      }
+      setRestaurants((prev) => prev.filter((item) => item.id !== r.id));
+      setConfirmDeleteId(null);
+      setConfirmDeleteName('');
+      setMessage(`${r.name} deleted.`);
     } finally {
       setBusyId(null);
     }
@@ -365,8 +391,70 @@ export function AdminDashboardClient({
                   >
                     Export CSV
                   </button>
+
+                  <button
+                    type="button"
+                    disabled={busyId === r.id || busyId === `${r.id}-delete`}
+                    onClick={() => {
+                      if (confirmDeleteId === r.id) {
+                        setConfirmDeleteId(null);
+                        setConfirmDeleteName('');
+                      } else {
+                        setConfirmDeleteId(r.id);
+                        setConfirmDeleteName('');
+                        setError(null);
+                      }
+                    }}
+                    className="min-h-10 rounded-lg border border-red-300 bg-white px-3 text-xs font-medium text-red-700 hover:bg-red-50 disabled:opacity-60"
+                  >
+                    Delete
+                  </button>
                 </div>
               </div>
+
+              {confirmDeleteId === r.id ? (
+                <div className="mt-4 rounded-lg border border-red-200 bg-red-50 p-3.5">
+                  <p className="text-xs font-medium text-red-900">
+                    Delete <span className="font-semibold">{r.name}</span>?
+                  </p>
+                  <p className="mt-1 text-xs text-red-800">
+                    This pauses QR ordering, closes open tables, disables staff logins for this
+                    restaurant, and removes it from this list. Past orders and audit logs remain
+                    archived.
+                  </p>
+                  <div className="mt-3 flex flex-wrap items-center gap-2">
+                    <input
+                      type="text"
+                      value={confirmDeleteName}
+                      onChange={(e) => setConfirmDeleteName(e.target.value)}
+                      placeholder={`Type "${r.name}" to confirm`}
+                      aria-label={`Confirm name for deleting ${r.name}`}
+                      className="min-h-10 flex-1 rounded-lg border border-red-300 bg-white px-3 text-xs text-stone-900 sm:max-w-xs"
+                    />
+                    <button
+                      type="button"
+                      disabled={
+                        busyId === `${r.id}-delete` ||
+                        confirmDeleteName.trim().toLowerCase() !== r.name.trim().toLowerCase()
+                      }
+                      onClick={() => deleteRestaurant(r)}
+                      className="min-h-10 rounded-lg bg-red-700 px-3.5 text-xs font-medium text-white hover:bg-red-800 disabled:opacity-50"
+                    >
+                      {busyId === `${r.id}-delete` ? 'Deleting...' : 'Confirm delete'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setConfirmDeleteId(null);
+                        setConfirmDeleteName('');
+                      }}
+                      className="min-h-10 rounded-lg border border-stone-300 bg-white px-3 text-xs font-medium text-stone-700 hover:bg-stone-50"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
           ))}
         </div>
@@ -395,7 +483,7 @@ export function AdminDashboardClient({
                       {formatDateTime(e.created_at)}
                     </td>
                     <td className="py-2 pr-4 text-stone-900">
-                      {nameById.get(e.restaurant_id) ?? e.restaurant_id}
+                      {nameById.get(e.restaurant_id) ?? 'Deleted restaurant'}
                     </td>
                     <td className="py-2 pr-4 text-xs text-stone-700">{e.format}</td>
                     <td className="py-2 pr-4 text-xs font-medium text-stone-900">{e.status}</td>
