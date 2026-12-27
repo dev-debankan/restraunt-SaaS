@@ -1,5 +1,6 @@
 import { redirect } from 'next/navigation';
 import { createAdminSupabase } from '../supabase/admin';
+import { createServerSupabase } from '../supabase/server';
 import { getCurrentStaff } from './auth';
 import type { StaffProfile, StaffRole } from '../types';
 
@@ -11,6 +12,7 @@ export interface StaffWithRestaurant {
     slug: string;
     is_active: boolean;
     gst_rate: number;
+    max_order_total_paise?: number;
     plan: string;
     sheet_url: string | null;
     sheet_range: string;
@@ -26,6 +28,11 @@ export async function requireStaffPage(allowedRoles: StaffRole[]): Promise<Staff
   const staff = await getCurrentStaff();
   if (!staff) redirect('/login');
   if (staff.must_change_password) redirect('/change-password');
+  if (staff.role === 'super_admin') {
+    const supabase = await createServerSupabase();
+    const { data: aal } = await supabase.auth.mfa.getAuthenticatorAssuranceLevel();
+    if (aal?.currentLevel !== 'aal2') redirect('/mfa');
+  }
   if (!allowedRoles.includes(staff.role)) {
     if (staff.role === 'super_admin') redirect('/admin');
     if (staff.role === 'manager') redirect('/manager');
@@ -38,7 +45,7 @@ export async function requireStaffPage(allowedRoles: StaffRole[]): Promise<Staff
     const { data } = await (admin as any)
       .from('restaurants')
       .select(
-        'id, name, slug, is_active, gst_rate, plan, sheet_url, sheet_range, upi_id, payment_qr_url, last_menu_sync_at, last_menu_sync_status, menu_version'
+        'id, name, slug, is_active, gst_rate, max_order_total_paise, plan, sheet_url, sheet_range, upi_id, payment_qr_url, last_menu_sync_at, last_menu_sync_status, menu_version'
       )
       .eq('id', staff.restaurant_id)
       .single();

@@ -1,15 +1,23 @@
 import type { CachedMenu } from '../types';
 
-const MENU_KEY_PREFIX = 'menu:v1:';
-const RL_KEY_PREFIX = 'rl:v1:';
+export const MENU_CACHE_TTL_SECONDS = 3600; // 1 hour expiry on every menu cache key
 
 // Share dev fallback across Next.js route bundles and HMR when Redis is not configured.
 const g = globalThis as typeof globalThis & {
-  __menuCacheFallback?: Map<string, string>;
+  __menuCacheFallback?: Map<string, { value: string; expiresAt: number }>;
   __rateCacheFallback?: Map<string, { count: number; resetAt: number }>;
 };
-const devMenuFallback = (g.__menuCacheFallback ??= new Map<string, string>());
+const devMenuFallback = (g.__menuCacheFallback ??= new Map<string, { value: string; expiresAt: number }>());
 const devRateFallback = (g.__rateCacheFallback ??= new Map<string, { count: number; resetAt: number }>());
+
+// Every key starts with restaurant_id (or "global:" for non-tenant IP buckets).
+function menuKey(restaurantId: string): string {
+  return `${restaurantId}:menu:v1`;
+}
+
+function rateKey(bucket: string): string {
+  return bucket.includes(':') ? bucket : `global:rl:v1:${bucket}`;
+}
 
 function getRedisConfig(): { url: string; token: string } | null {
   const url = process.env.UPSTASH_REDIS_REST_URL?.replace(/\/+$/, '');
@@ -48,33 +56,57 @@ async function redisCommand<T>(command: unknown[]): Promise<T> {
 }
 
 export async function getMenuFromCache(restaurantId: string): Promise<CachedMenu | null> {
-  const key = `${MENU_KEY_PREFIX}${restaurantId}`;
+  const key = menuKey(restaurantId);
   try {
     if (!isRedisConfigured()) {
-      const raw = devMenuFallback.get(key);
-      return raw ? (JSON.parse(raw) as CachedMenu) : null;
+      const entry = devMenuFallback.get(key);
+      if (!entry || entry.expiresAt <= Date.now()) {
+        devMenuFallback.delete(key);
+        return null;
+      }
+      return JSON.parse(entry.value) as CachedMenu;
     }
     const raw = await redisCommand<string | null>(['GET', key]);
     if (!raw) return null;
-    return JSON.parse(raw) as CachedMenu;
+    const parsed = JSON.parse(raw) as CachedMenu;
+    // Extra safety: ensure cached payload belongs to requested restaurant_id.
+    if (parsed.restaurantId !== restaurantId) return null;
+    return parsed;
   } catch {
     return null;
   }
 }
 
 export async function setMenuInCache(restaurantId: string, menu: CachedMenu): Promise<boolean> {
-  const key = `${MENU_KEY_PREFIX}${restaurantId}`;
-  const serialized = JSON.stringify(menu);
+  const key = menuKey(restaurantId);
+  const serialized = JSON.stringify({ ...menu, restaurantId });
   try {
     if (!isRedisConfigured()) {
-      devMenuFallback.set(key, serialized);
+      devMenuFallback.set(key, {
+        value: serialized,
+        expiresAt: Date.now() + MENU_CACHE_TTL_SECONDS * 1000,
+      });
       return true;
     }
-    // Persistent key (no TTL) so last good menu stays available until the next valid sync.
-    await redisCommand<string>(['SET', key, serialized]);
+    await redisCommand<string>(['SET', key, serialized, 'EX', MENU_CACHE_TTL_SECONDS]);
     return true;
   } catch {
     return false;
+  }
+}
+
+export async function getRateLimitCount(bucket: string): Promise<number> {
+  const key = rateKey(bucket);
+  if (!isRedisConfigured()) {
+    const existing = devRateFallback.get(key);
+    if (!existing || existing.resetAt <= Date.now()) return 0;
+    return existing.count;
+  }
+  try {
+    const val = await redisCommand<string | number | null>(['GET', key]);
+    return val ? Number(val) : 0;
+  } catch {
+    return 0;
   }
 }
 
@@ -83,7 +115,7 @@ export async function checkRateLimit(
   limit: number,
   windowSeconds: number
 ): Promise<{ allowed: boolean; remaining: number; retryAfterSeconds: number }> {
-  const key = `${RL_KEY_PREFIX}${bucket}`;
+  const key = rateKey(bucket);
   if (!isRedisConfigured()) {
     const now = Date.now();
     const existing = devRateFallback.get(key);
@@ -118,7 +150,7 @@ export async function checkRateLimit(
     }
     return { allowed: true, remaining: Math.max(0, limit - count), retryAfterSeconds: 0 };
   } catch {
-    // Fail open only for brief Redis blips so staff can still operate, keeping strict auth checks intact.
+    // Redis blip fallback: keep core auth checks strict without halting operations.
     return { allowed: true, remaining: 1, retryAfterSeconds: 0 };
   }
 }

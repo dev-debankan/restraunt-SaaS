@@ -50,8 +50,23 @@ export async function POST(req: Request) {
   if (limited) return limited;
 
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
+  }
+  const allowedKeys = new Set([
+    'name',
+    'plan',
+    'gst_rate',
+    'sheet_url',
+    'sheet_range',
+    'manager_name',
+    'manager_email',
+    'manager_password',
+  ]);
+  for (const k of Object.keys(body)) {
+    if (!allowedKeys.has(k)) {
+      return NextResponse.json({ error: 'Unknown field in request.' }, { status: 400 });
+    }
   }
 
   const name = typeof body.name === 'string' ? body.name.trim() : '';
@@ -123,7 +138,8 @@ export async function POST(req: Request) {
       app_metadata: { role: 'manager', restaurant_id: restaurant.id },
     });
     if (userErr || !userRes.user) {
-      managerError = userErr?.message || 'Could not create manager login account.';
+      console.error('[admin/restaurants] createUser failed:', userErr?.code || 'unknown');
+      managerError = 'Could not create manager login account. The email may already be in use.';
     } else {
       const { error: profErr } = await (admin as any).from('staff_profiles').insert({
         user_id: userRes.user.id,

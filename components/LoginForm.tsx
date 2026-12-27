@@ -2,7 +2,6 @@
 
 import { useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { createClient } from '@/lib/supabase/client';
 
 export function LoginForm({ nextPath }: { nextPath?: string }) {
   const router = useRouter();
@@ -16,32 +15,31 @@ export function LoginForm({ nextPath }: { nextPath?: string }) {
     setError(null);
     setLoading(true);
     try {
-      const supabase = createClient();
-      const { error: signInErr } = await supabase.auth.signInWithPassword({
-        email: email.trim(),
-        password,
+      const res = await fetch('/api/auth/login', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: email.trim(), password }),
       });
-      if (signInErr) {
-        setError('Invalid email or password.');
-        setLoading(false);
-        return;
-      }
-
-      const res = await fetch('/api/auth/me', { cache: 'no-store' });
       const data = (await res.json()) as {
         role?: string;
         mustChangePassword?: boolean;
+        mfaRequired?: boolean;
         error?: string;
       };
       if (!res.ok || !data.role) {
-        await supabase.auth.signOut();
-        setError(data.error || 'No active staff profile found for this account.');
+        setError(data.error || 'Invalid email or password.');
         setLoading(false);
         return;
       }
 
       if (data.mustChangePassword) {
         router.replace('/change-password');
+        router.refresh();
+        return;
+      }
+
+      if (data.mfaRequired) {
+        router.replace('/mfa');
         router.refresh();
         return;
       }

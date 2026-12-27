@@ -4,6 +4,7 @@ import { requireStaff } from '@/lib/server/auth';
 import { enforceRateLimit } from '@/lib/server/rate-limit';
 import { isValidEmail } from '@/lib/validate';
 import { logAudit } from '@/lib/server/audit';
+import { isBreachedPassword } from '@/lib/server/password-check';
 
 export async function GET(req: Request) {
   const auth = await requireStaff(['manager']);
@@ -30,17 +31,21 @@ export async function POST(req: Request) {
   const limited = await enforceRateLimit(req, 'mgr_staff_post', 10, 60, auth.staff.user_id);
   if (limited) return limited;
 
-  const body = (await req.json().catch(() => null)) as {
-    email?: unknown;
-    full_name?: unknown;
-    password?: unknown;
-    role?: unknown;
-  } | null;
+  const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
+  }
+  const allowedKeys = new Set(['email', 'full_name', 'password', 'role']);
+  for (const k of Object.keys(body)) {
+    if (!allowedKeys.has(k)) {
+      return NextResponse.json({ error: 'Unknown field in request.' }, { status: 400 });
+    }
+  }
 
-  const email = typeof body?.email === 'string' ? body.email.trim().toLowerCase() : '';
-  const fullName = typeof body?.full_name === 'string' ? body.full_name.trim() : '';
-  const password = typeof body?.password === 'string' ? body.password : '';
-  const role = body?.role === 'manager' || body?.role === 'kitchen' ? body.role : null;
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : '';
+  const fullName = typeof body.full_name === 'string' ? body.full_name.trim() : '';
+  const password = typeof body.password === 'string' ? body.password : '';
+  const role = body.role === 'manager' || body.role === 'kitchen' ? body.role : null;
 
   if (!isValidEmail(email)) {
     return NextResponse.json({ error: 'Valid email is required.' }, { status: 400 });
@@ -50,6 +55,12 @@ export async function POST(req: Request) {
   }
   if (password.length < 10 || password.length > 128) {
     return NextResponse.json({ error: 'Password must be at least 10 characters.' }, { status: 400 });
+  }
+  if (await isBreachedPassword(password)) {
+    return NextResponse.json(
+      { error: 'This password appears in known data breaches. Choose another.' },
+      { status: 400 }
+    );
   }
   if (!role) {
     return NextResponse.json({ error: 'Role must be manager or kitchen.' }, { status: 400 });
@@ -64,8 +75,9 @@ export async function POST(req: Request) {
   });
 
   if (authErr || !createdUser.user) {
+    console.error('[manager/staff] createUser failed:', authErr?.code || 'unknown');
     return NextResponse.json(
-      { error: authErr?.message || 'Could not create auth account.' },
+      { error: 'Could not create staff account. The email may already be in use.' },
       { status: 400 }
     );
   }

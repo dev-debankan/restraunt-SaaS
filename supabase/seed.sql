@@ -34,15 +34,15 @@ values
   )
 on conflict (id) do nothing;
 
--- Tables with random 256-bit base64url tokens (never sequential table numbers)
-insert into public.tables (restaurant_id, label, qr_token, is_active)
+-- Tables store only the SHA-256 hash of a random 256-bit token (never plaintext, never table numbers)
+insert into public.tables (restaurant_id, label, qr_token_hash, is_active, accepts_scans)
 values
-  ('11111111-1111-4111-8111-111111111111', 'T1', replace(replace(replace(encode(gen_random_bytes(32), 'base64'), '+', '-'), '/', '_'), '=', ''), true),
-  ('11111111-1111-4111-8111-111111111111', 'T2', replace(replace(replace(encode(gen_random_bytes(32), 'base64'), '+', '-'), '/', '_'), '=', ''), true),
-  ('11111111-1111-4111-8111-111111111111', 'Patio 1', replace(replace(replace(encode(gen_random_bytes(32), 'base64'), '+', '-'), '/', '_'), '=', ''), true),
-  ('22222222-2222-4222-8222-222222222222', 'A1', replace(replace(replace(encode(gen_random_bytes(32), 'base64'), '+', '-'), '/', '_'), '=', ''), true),
-  ('22222222-2222-4222-8222-222222222222', 'A2', replace(replace(replace(encode(gen_random_bytes(32), 'base64'), '+', '-'), '/', '_'), '=', ''), true),
-  ('22222222-2222-4222-8222-222222222222', 'Window 1', replace(replace(replace(encode(gen_random_bytes(32), 'base64'), '+', '-'), '/', '_'), '=', ''), true)
+  ('11111111-1111-4111-8111-111111111111', 'T1', encode(digest(replace(replace(replace(encode(gen_random_bytes(32), 'base64'), '+', '-'), '/', '_'), '=', ''), 'sha256'), 'hex'), true, true),
+  ('11111111-1111-4111-8111-111111111111', 'T2', encode(digest(replace(replace(replace(encode(gen_random_bytes(32), 'base64'), '+', '-'), '/', '_'), '=', ''), 'sha256'), 'hex'), true, true),
+  ('11111111-1111-4111-8111-111111111111', 'Patio 1', encode(digest(replace(replace(replace(encode(gen_random_bytes(32), 'base64'), '+', '-'), '/', '_'), '=', ''), 'sha256'), 'hex'), true, true),
+  ('22222222-2222-4222-8222-222222222222', 'A1', encode(digest(replace(replace(replace(encode(gen_random_bytes(32), 'base64'), '+', '-'), '/', '_'), '=', ''), 'sha256'), 'hex'), true, true),
+  ('22222222-2222-4222-8222-222222222222', 'A2', encode(digest(replace(replace(replace(encode(gen_random_bytes(32), 'base64'), '+', '-'), '/', '_'), '=', ''), 'sha256'), 'hex'), true, true),
+  ('22222222-2222-4222-8222-222222222222', 'Window 1', encode(digest(replace(replace(replace(encode(gen_random_bytes(32), 'base64'), '+', '-'), '/', '_'), '=', ''), 'sha256'), 'hex'), true, true)
 on conflict (restaurant_id, label) do nothing;
 
 -- Sample menu items (prices in paise)

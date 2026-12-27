@@ -20,7 +20,9 @@ export async function GET(req: Request) {
   const admin = createAdminSupabase();
   const { data, error } = await (admin as any)
     .from('restaurants')
-    .select('id, name, slug, plan, is_active, gst_rate, upi_id, payment_qr_url, sheet_url, sheet_range')
+    .select(
+      'id, name, slug, plan, is_active, gst_rate, max_order_total_paise, upi_id, payment_qr_url, sheet_url, sheet_range'
+    )
     .eq('id', auth.staff.restaurant_id!)
     .single();
 
@@ -37,12 +39,37 @@ export async function PATCH(req: Request) {
   if (limited) return limited;
 
   const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
-  if (!body) {
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
   }
 
-  // Strict field whitelist — managers cannot alter plan, is_active, or slug.
+  // Reject unknown fields — managers cannot alter plan, is_active, slug, or inject arbitrary columns.
+  const allowedKeys = new Set([
+    'gst_rate',
+    'max_order_total_paise',
+    'upi_id',
+    'payment_qr_url',
+    'sheet_url',
+    'sheet_range',
+  ]);
+  for (const key of Object.keys(body)) {
+    if (!allowedKeys.has(key)) {
+      return NextResponse.json({ error: 'Unknown field in settings.' }, { status: 400 });
+    }
+  }
+
   const patch: Record<string, unknown> = {};
+
+  if (body.max_order_total_paise !== undefined) {
+    const cap = Number(body.max_order_total_paise);
+    if (!Number.isInteger(cap) || cap < 10000 || cap > 100000000) {
+      return NextResponse.json(
+        { error: 'Maximum order total must be between ₹100 and ₹10,00,000.' },
+        { status: 400 }
+      );
+    }
+    patch.max_order_total_paise = cap;
+  }
 
   if (body.gst_rate !== undefined) {
     const rate = parseGstRate(body.gst_rate);
@@ -104,7 +131,9 @@ export async function PATCH(req: Request) {
     .from('restaurants')
     .update(patch)
     .eq('id', auth.staff.restaurant_id!)
-    .select('id, name, slug, plan, is_active, gst_rate, upi_id, payment_qr_url, sheet_url, sheet_range')
+    .select(
+      'id, name, slug, plan, is_active, gst_rate, max_order_total_paise, upi_id, payment_qr_url, sheet_url, sheet_range'
+    )
     .single();
 
   if (error || !data) {

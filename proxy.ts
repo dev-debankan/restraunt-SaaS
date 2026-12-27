@@ -1,11 +1,25 @@
 import { createServerClient } from '@supabase/ssr';
 import { NextResponse, type NextRequest } from 'next/server';
+import { checkCsrf } from '@/lib/server/csrf';
 
 const PROTECTED_PREFIXES = ['/kitchen', '/manager', '/admin'];
 
 export async function proxy(request: NextRequest) {
-  let response = NextResponse.next({ request });
   const { pathname } = request.nextUrl;
+
+  // Enforce CSRF + strict CORS on all state-changing API requests.
+  if (pathname.startsWith('/api/')) {
+    if (request.method === 'OPTIONS') {
+      return new NextResponse(null, { status: 204 });
+    }
+    const csrf = checkCsrf(request);
+    if (!csrf.ok) {
+      return NextResponse.json({ error: csrf.reason || 'Forbidden' }, { status: 403 });
+    }
+    return NextResponse.next({ request });
+  }
+
+  let response = NextResponse.next({ request });
 
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key =
@@ -50,5 +64,5 @@ export async function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/kitchen/:path*', '/manager/:path*', '/admin/:path*'],
+  matcher: ['/api/:path*', '/kitchen/:path*', '/manager/:path*', '/admin/:path*'],
 };

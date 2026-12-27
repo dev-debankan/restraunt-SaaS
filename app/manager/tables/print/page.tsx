@@ -2,8 +2,8 @@ import Link from 'next/link';
 import { headers } from 'next/headers';
 import { createAdminSupabase } from '@/lib/supabase/admin';
 import { requireStaffPage } from '@/lib/server/staff-restaurant';
-import { QrCode } from '@/components/QrCode';
 import { PrintButton } from '@/components/PrintButton';
+import { PrintTablesClient } from '@/components/PrintTablesClient';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,12 +19,10 @@ export default async function PrintTablesPage() {
 
   const { data } = await (admin as any)
     .from('tables')
-    .select('id, label, qr_token')
+    .select('id, label')
     .eq('restaurant_id', staff.restaurant_id!)
     .eq('is_active', true)
     .order('label', { ascending: true });
-
-  const tables = (data ?? []) as Array<{ id: string; label: string; qr_token: string }>;
 
   return (
     <div className="space-y-6">
@@ -38,25 +36,11 @@ export default async function PrintTablesPage() {
         <PrintButton />
       </div>
 
-      <div className="grid grid-cols-2 gap-4 sm:grid-cols-3">
-        {tables.map((t) => (
-          <div
-            key={t.id}
-            className="print-card flex flex-col items-center rounded-xl border border-stone-300 bg-white p-5 text-center"
-          >
-            <div className="text-sm font-medium text-stone-600">{restaurant?.name}</div>
-            <div className="mt-1 text-2xl font-semibold text-stone-900">{t.label}</div>
-            <div className="my-3">
-              <QrCode
-                value={`${appOrigin}/t/${t.qr_token}`}
-                size={180}
-                label={`Table ${t.label} QR code`}
-              />
-            </div>
-            <p className="text-xs text-stone-600">Scan to view menu and order</p>
-          </div>
-        ))}
-      </div>
+      <PrintTablesClient
+        restaurantName={restaurant?.name ?? ''}
+        tables={(data ?? []) as Array<{ id: string; label: string }>}
+        appOrigin={appOrigin}
+      />
     </div>
   );
 }

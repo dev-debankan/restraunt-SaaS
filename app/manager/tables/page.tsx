@@ -17,7 +17,7 @@ export default async function ManagerTablesPage() {
 
   const { data } = await (admin as any)
     .from('tables')
-    .select('id, label, qr_token, qr_token_rotated_at, is_active')
+    .select('id, label, qr_token_rotated_at, is_active, accepts_scans')
     .eq('restaurant_id', staff.restaurant_id!)
     .order('label', { ascending: true });
 

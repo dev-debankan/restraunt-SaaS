@@ -179,14 +179,15 @@ export async function POST(
 
     return NextResponse.json({ spreadsheetUrl: exported.spreadsheetUrl });
   } catch (err) {
-    const msg = err instanceof Error ? err.message : 'Google Sheet export failed.';
+    console.error('[admin/export] failed:', err instanceof Error ? err.message : 'unknown');
+    const safeMsg = 'Google Sheet export failed. Check server credentials or use CSV export.';
     await (admin as any).from('export_logs').insert({
       restaurant_id: id,
       requested_by: auth.staff.user_id,
       format: 'google_sheet',
       status: 'failed',
-      error_message: msg,
+      error_message: safeMsg,
     });
-    return NextResponse.json({ error: msg }, { status: 422 });
+    return NextResponse.json({ error: safeMsg }, { status: 422 });
   }
 }

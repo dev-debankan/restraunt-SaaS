@@ -65,10 +65,29 @@ export async function POST(
   }
 
   const nowIso = new Date().toISOString();
-  await (admin as any)
+  const { data: closed, error: closeErr } = await (admin as any)
     .from('table_sessions')
-    .update({ status: 'closed', closed_by: auth.staff.user_id, closed_at: nowIso })
+    .update({
+      status: 'closed',
+      closed_reason: 'closed_by_staff',
+      closed_by: auth.staff.user_id,
+      closed_at: nowIso,
+    })
     .eq('id', session.id)
+    .eq('restaurant_id', auth.staff.restaurant_id!)
+    .in('status', ['pending_acceptance', 'active'])
+    .select('id')
+    .single();
+
+  if (closeErr || !closed) {
+    return NextResponse.json({ error: 'This table session is already closed.' }, { status: 409 });
+  }
+
+  // Block old QR link from silently reopening the table until staff reopen or rotate QR.
+  await (admin as any)
+    .from('tables')
+    .update({ accepts_scans: false })
+    .eq('id', session.table_id)
     .eq('restaurant_id', auth.staff.restaurant_id!);
 
   await logAudit({

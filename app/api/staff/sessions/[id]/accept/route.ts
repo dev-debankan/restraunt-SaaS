@@ -35,25 +35,29 @@ export async function POST(
   }
 
   const nowIso = new Date().toISOString();
-  const { error: updErr } = await (admin as any)
+  const { data: accepted, error: updErr } = await (admin as any)
     .from('table_sessions')
-    .update({ status: 'active', accepted_by: auth.staff.user_id, accepted_at: nowIso })
+    .update({
+      status: 'active',
+      accepted_by: auth.staff.user_id,
+      accepted_at: nowIso,
+      last_active_at: nowIso,
+    })
     .eq('id', session.id)
     .eq('restaurant_id', auth.staff.restaurant_id!)
-    .eq('status', 'pending_acceptance');
+    .eq('status', 'pending_acceptance')
+    .select('id')
+    .single();
 
-  if (updErr) {
-    return NextResponse.json({ error: 'Could not accept table.' }, { status: 500 });
+  if (updErr || !accepted) {
+    return NextResponse.json({ error: 'This table session is no longer waiting for approval.' }, { status: 409 });
   }
 
-  // Release any orders placed while waiting for table acceptance.
   await (admin as any)
-    .from('orders')
-    .update({ released_to_kitchen: true })
-    .eq('session_id', session.id)
-    .eq('restaurant_id', auth.staff.restaurant_id!)
-    .eq('released_to_kitchen', false)
-    .neq('status', 'Cancelled');
+    .from('tables')
+    .update({ accepts_scans: true })
+    .eq('id', session.table_id)
+    .eq('restaurant_id', auth.staff.restaurant_id!);
 
   await logAudit({
     restaurantId: auth.staff.restaurant_id,

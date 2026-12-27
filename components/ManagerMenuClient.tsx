@@ -32,6 +32,11 @@ interface MenuState {
     last_menu_sync_at: string | null;
     last_menu_sync_status: string;
     menu_version: number;
+    pending_menu_approval?: {
+      valid?: unknown[];
+      previousCount?: number;
+      capturedAt?: string;
+    } | null;
   } | null;
   items: MenuItemRow[];
   logs: SyncLogRow[];
@@ -72,6 +77,8 @@ export function ManagerMenuClient({ initial }: { initial: MenuState }) {
         body: JSON.stringify({ action: 'sync' }),
       });
       const json = (await res.json()) as {
+        queued?: boolean;
+        message?: string;
         status?: string;
         syncedRows?: number;
         totalRows?: number;
@@ -82,6 +89,9 @@ export function ManagerMenuClient({ initial }: { initial: MenuState }) {
       if (!res.ok) {
         setError(json.errorMessage || json.error || 'Sync failed. Last good menu kept.');
         setBadRows(json.badRows ?? []);
+      } else if (json.queued) {
+        setMessage(json.message || 'Menu sync started in the background.');
+        setTimeout(() => void reload(), 3500);
       } else {
         setMessage(
           `Synced ${json.syncedRows ?? 0} of ${json.totalRows ?? 0} rows (${json.status}).`
@@ -114,6 +124,25 @@ export function ManagerMenuClient({ initial }: { initial: MenuState }) {
       setError('Network error while refreshing cache.');
     } finally {
       setWarming(false);
+    }
+  }
+
+  async function heldAction(action: 'approve_held' | 'discard_held') {
+    setSyncing(true);
+    setMessage(null);
+    setError(null);
+    try {
+      const res = await fetch('/api/manager/menu', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action }),
+      });
+      const json = (await res.json()) as { message?: string; error?: string; syncedRows?: number };
+      if (!res.ok) setError(json.error || 'Action failed.');
+      else setMessage(json.message || `Approved and published ${json.syncedRows ?? 0} items.`);
+      await reload();
+    } finally {
+      setSyncing(false);
     }
   }
 
@@ -214,6 +243,35 @@ export function ManagerMenuClient({ initial }: { initial: MenuState }) {
           <code className="rounded bg-stone-100 px-1.5 py-0.5 text-xs">sort_order</code>
         </p>
       </section>
+
+      {data.restaurant?.pending_menu_approval?.valid ? (
+        <section className="rounded-xl border-2 border-[var(--accent)] bg-white p-4">
+          <h2 className="text-base font-semibold text-stone-900">Menu held for approval</h2>
+          <p className="mt-1 text-sm text-stone-700">
+            The latest sheet has {data.restaurant.pending_menu_approval.valid.length} valid items,
+            less than half of your current {data.restaurant.pending_menu_approval.previousCount ?? 'previous'} items.
+            Your last good menu stays live until you approve or discard this change.
+          </p>
+          <div className="mt-3 flex gap-2">
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => void heldAction('approve_held')}
+              className="min-h-11 rounded-lg bg-[var(--accent)] px-4 text-sm font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-50"
+            >
+              Approve held menu
+            </button>
+            <button
+              type="button"
+              disabled={syncing}
+              onClick={() => void heldAction('discard_held')}
+              className="min-h-11 rounded-lg border border-stone-300 px-4 text-sm font-medium text-stone-800 hover:bg-stone-50 disabled:opacity-50"
+            >
+              Discard
+            </button>
+          </div>
+        </section>
+      ) : null}
 
       {badRows.length > 0 ? (
         <section className="rounded-xl border border-stone-300 bg-white p-4">

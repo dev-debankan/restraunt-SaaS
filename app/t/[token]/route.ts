@@ -10,7 +10,7 @@ export async function GET(
   req: Request,
   context: { params: Promise<{ token: string }> }
 ) {
-  const limited = await enforceRateLimit(req, 'qr_scan', 25, 60);
+  const limited = await enforceRateLimit(req, 'qr_scan', 30, 60);
   if (limited) return limited;
 
   const { token } = await context.params;
@@ -20,11 +20,14 @@ export async function GET(
     return NextResponse.redirect(`${origin}/order?state=invalid`, 302);
   }
 
+  const tokenHash = sha256Hex(token);
   const admin = createAdminSupabase();
   const { data: table, error } = await (admin as any)
     .from('tables')
-    .select('id, restaurant_id, label, is_active, qr_token_rotated_at, restaurants!inner(id, is_active)')
-    .eq('qr_token', token)
+    .select(
+      'id, restaurant_id, label, is_active, accepts_scans, qr_token_rotated_at, restaurants!inner(id, is_active)'
+    )
+    .eq('qr_token_hash', tokenHash)
     .single();
 
   if (error || !table || !table.is_active) {
@@ -32,7 +35,6 @@ export async function GET(
       actorRole: 'customer',
       action: 'qr_scan_invalid',
       entityType: 'table',
-      metadata: { tokenPrefix: token.slice(0, 6) },
       req,
     });
     return NextResponse.redirect(`${origin}/order?state=invalid`, 302);
@@ -42,6 +44,10 @@ export async function GET(
     return NextResponse.redirect(`${origin}/order?state=paused`, 302);
   }
 
+  if (!table.accepts_scans) {
+    return NextResponse.redirect(`${origin}/order?state=closed_table`, 302);
+  }
+
   // Reuse only if this exact browser already holds a valid active/pending session cookie for this table.
   const existing = await getCustomerSession();
   if (existing.session && existing.session.tableId === table.id) {
@@ -49,16 +55,18 @@ export async function GET(
   }
 
   const rawSessionToken = generateOpaqueToken(32);
-  const tokenHash = sha256Hex(rawSessionToken);
+  const sessionHash = sha256Hex(rawSessionToken);
+  const nowIso = new Date().toISOString();
 
   const { data: session, error: insertErr } = await (admin as any)
     .from('table_sessions')
     .insert({
       restaurant_id: table.restaurant_id,
       table_id: table.id,
-      session_token_hash: tokenHash,
+      session_token_hash: sessionHash,
       qr_token_version: table.qr_token_rotated_at,
       status: 'pending_acceptance',
+      last_active_at: nowIso,
     })
     .select('id')
     .single();

@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { createAdminSupabase } from '@/lib/supabase/admin';
 import { requireStaff } from '@/lib/server/auth';
 import { enforceRateLimit } from '@/lib/server/rate-limit';
-import { generateOpaqueToken } from '@/lib/server/crypto';
+import { generateOpaqueToken, sha256Hex } from '@/lib/server/crypto';
 import { logAudit } from '@/lib/server/audit';
 
 export async function GET(req: Request) {
@@ -14,7 +14,7 @@ export async function GET(req: Request) {
   const admin = createAdminSupabase();
   const { data, error } = await (admin as any)
     .from('tables')
-    .select('id, label, qr_token, qr_token_rotated_at, is_active, created_at')
+    .select('id, label, qr_token_rotated_at, is_active, accepts_scans, created_at')
     .eq('restaurant_id', auth.staff.restaurant_id!)
     .order('label', { ascending: true });
 
@@ -30,23 +30,34 @@ export async function POST(req: Request) {
   const limited = await enforceRateLimit(req, 'mgr_tables_post', 20, 60, auth.staff.user_id);
   if (limited) return limited;
 
-  const body = (await req.json().catch(() => null)) as { label?: unknown } | null;
-  const label = typeof body?.label === 'string' ? body.label.trim() : '';
+  const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
+  }
+  const allowedKeys = new Set(['label']);
+  for (const k of Object.keys(body)) {
+    if (!allowedKeys.has(k)) {
+      return NextResponse.json({ error: 'Unknown field in request.' }, { status: 400 });
+    }
+  }
+  const label = typeof body.label === 'string' ? body.label.trim() : '';
   if (!label || label.length > 40) {
     return NextResponse.json({ error: 'Table label is required (1 to 40 characters).' }, { status: 400 });
   }
 
   const qrToken = generateOpaqueToken(32);
+  const qrTokenHash = sha256Hex(qrToken);
   const admin = createAdminSupabase();
   const { data: table, error } = await (admin as any)
     .from('tables')
     .insert({
       restaurant_id: auth.staff.restaurant_id!,
       label,
-      qr_token: qrToken,
+      qr_token_hash: qrTokenHash,
       is_active: true,
+      accepts_scans: true,
     })
-    .select('id, label, qr_token, qr_token_rotated_at, is_active, created_at')
+    .select('id, label, qr_token_rotated_at, is_active, accepts_scans, created_at')
     .single();
 
   if (error || !table) {
@@ -67,5 +78,6 @@ export async function POST(req: Request) {
     req,
   });
 
-  return NextResponse.json({ table }, { status: 201 });
+  // Raw token is returned ONCE on creation; database stores only its SHA-256 hash.
+  return NextResponse.json({ table: { ...table, qr_token: qrToken } }, { status: 201 });
 }

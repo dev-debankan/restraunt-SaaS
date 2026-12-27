@@ -19,10 +19,16 @@ export async function PATCH(
     return NextResponse.json({ error: 'Invalid user id.' }, { status: 400 });
   }
 
-  const body = (await req.json().catch(() => null)) as {
-    is_active?: unknown;
-    password?: unknown;
-  } | null;
+  const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
+  }
+  const allowedKeys = new Set(['is_active', 'password']);
+  for (const k of Object.keys(body)) {
+    if (!allowedKeys.has(k)) {
+      return NextResponse.json({ error: 'Unknown field in request.' }, { status: 400 });
+    }
+  }
 
   const admin = createAdminSupabase();
   const { data: target, error } = await (admin as any)

@@ -118,6 +118,7 @@ export function CustomerOrderClient({
   const [payRef, setPayRef] = useState('');
   const [paying, setPaying] = useState(false);
   const pollTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const checkoutKeyRef = useRef<string | null>(null);
 
   const menuItems = useMemo(
     () => (initialMenu?.items ?? []).filter((i) => i.isAvailable),
@@ -216,8 +217,11 @@ export function CustomerOrderClient({
   }, [realtimeChannel, fetchStatus, sessionEndedMessage]);
 
   function updateQty(itemId: string, delta: number) {
+    checkoutKeyRef.current = null;
     setCart((prev) => {
-      const next = Math.max(0, Math.min(50, (prev[itemId] ?? 0) + delta));
+      const currentTotal = Object.values(prev).reduce((s, n) => s + n, 0);
+      if (delta > 0 && currentTotal >= 30) return prev;
+      const next = Math.max(0, Math.min(20, (prev[itemId] ?? 0) + delta));
       const copy = { ...prev };
       if (next === 0) delete copy[itemId];
       else copy[itemId] = next;
@@ -227,13 +231,22 @@ export function CustomerOrderClient({
 
   async function placeOrder() {
     if (cartLines.length === 0) return;
+    if (!checkoutKeyRef.current) {
+      checkoutKeyRef.current =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? `ord_${crypto.randomUUID().replace(/-/g, '')}`
+          : `ord_${Date.now()}_${Math.random().toString(36).slice(2, 12)}`;
+    }
     setPlacing(true);
     setError(null);
     setFeedback(null);
     try {
       const res = await fetch('/api/customer/orders', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          'Idempotency-Key': checkoutKeyRef.current,
+        },
         body: JSON.stringify({
           items: cartLines.map((l) => ({ id: l.item.id, quantity: l.qty })),
           note,
@@ -251,6 +264,7 @@ export function CustomerOrderClient({
         setError(json.error || 'Could not place order.');
         return;
       }
+      checkoutKeyRef.current = null;
       setCart({});
       setNote('');
       setCartOpen(false);
@@ -352,8 +366,8 @@ export function CustomerOrderClient({
       <main className="mx-auto max-w-xl px-4 py-4">
         {sessionStatus === 'pending_acceptance' ? (
           <div className="mb-4 rounded-xl border border-stone-300 bg-white px-4 py-3 text-sm text-stone-800">
-            Waiting for staff to accept your table. You can browse and place your first order now;
-            it reaches the kitchen once staff confirm.
+            Waiting for staff to accept your table. You can browse the menu now; ordering unlocks
+            as soon as staff accept.
           </div>
         ) : null}
 
@@ -464,10 +478,11 @@ export function CustomerOrderClient({
                               {qty === 0 ? (
                                 <button
                                   type="button"
+                                  disabled={sessionStatus !== 'active'}
                                   onClick={() => updateQty(item.id, 1)}
-                                  className="min-h-11 rounded-lg border border-[var(--accent)] px-5 text-sm font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)]"
+                                  className="min-h-11 rounded-lg border border-[var(--accent)] px-5 text-sm font-medium text-[var(--accent)] hover:bg-[var(--accent-soft)] disabled:opacity-40"
                                 >
-                                  Add
+                                  {sessionStatus === 'active' ? 'Add' : 'Waiting'}
                                 </button>
                               ) : (
                                 <div className="flex items-center rounded-lg border border-[var(--accent)] bg-[var(--accent)] text-white">
@@ -814,7 +829,7 @@ export function CustomerOrderClient({
             <button
               type="button"
               onClick={placeOrder}
-              disabled={placing || cartLines.length === 0}
+              disabled={placing || cartLines.length === 0 || sessionStatus !== 'active'}
               className="mt-4 flex min-h-12 w-full items-center justify-center rounded-xl bg-[var(--accent)] px-4 text-base font-medium text-white hover:bg-[var(--accent-hover)] disabled:opacity-60"
             >
               {placing ? 'Placing order...' : `Place order · ${formatMoney(cartBill.totalPaise)}`}

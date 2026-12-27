@@ -4,6 +4,7 @@ import { useState } from 'react';
 
 interface SettingsData {
   gst_rate: number;
+  max_order_total_rupees: number;
   upi_id: string | null;
   payment_qr_url: string | null;
   sheet_url: string | null;
@@ -12,6 +13,7 @@ interface SettingsData {
 
 export function ManagerSettingsClient({ initial }: { initial: SettingsData }) {
   const [gstRate, setGstRate] = useState(String(initial.gst_rate));
+  const [maxOrderRupees, setMaxOrderRupees] = useState(String(initial.max_order_total_rupees || 25000));
   const [upiId, setUpiId] = useState(initial.upi_id ?? '');
   const [qrUrl, setQrUrl] = useState(initial.payment_qr_url ?? '');
   const [sheetUrl, setSheetUrl] = useState(initial.sheet_url ?? '');
@@ -52,6 +54,7 @@ export function ManagerSettingsClient({ initial }: { initial: SettingsData }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           gst_rate: Number(gstRate),
+          max_order_total_paise: Math.round(Number(maxOrderRupees) * 100),
           upi_id: upiId,
           payment_qr_url: qrUrl,
           sheet_url: sheetUrl,
@@ -91,6 +94,23 @@ export function ManagerSettingsClient({ initial }: { initial: SettingsData }) {
             required
             value={gstRate}
             onChange={(e) => setGstRate(e.target.value)}
+            className="mt-1.5 min-h-12 w-full rounded-lg border border-stone-300 px-3.5 text-sm"
+          />
+        </div>
+
+        <div>
+          <label htmlFor="max-order" className="block text-sm font-medium text-stone-800">
+            Maximum order total (₹)
+          </label>
+          <input
+            id="max-order"
+            type="number"
+            min="100"
+            max="1000000"
+            step="1"
+            required
+            value={maxOrderRupees}
+            onChange={(e) => setMaxOrderRupees(e.target.value)}
             className="mt-1.5 min-h-12 w-full rounded-lg border border-stone-300 px-3.5 text-sm"
           />
         </div>

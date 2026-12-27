@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
-import { requireActiveCustomerSession } from '@/lib/server/auth';
+import { requireActiveCustomerSession, touchCustomerSession } from '@/lib/server/auth';
 import { enforceRateLimit } from '@/lib/server/rate-limit';
-import { getMenuFromCache, isRedisConfigured } from '@/lib/server/redis';
+import { getMenuFromCache } from '@/lib/server/redis';
 import { refreshMenuCacheFromDb } from '@/lib/server/menu-sync';
 
 export async function GET(req: Request) {
@@ -10,10 +10,11 @@ export async function GET(req: Request) {
 
   const auth = await requireActiveCustomerSession();
   if ('response' in auth) return auth.response;
+  void touchCustomerSession(auth.session.sessionId);
 
-  // Customers read strictly from the Redis menu cache (warm in-memory fallback only when Redis is not configured).
+  // Read Redis cache first; if flushed or Redis is down, rebuild from the database and continue.
   let cached = await getMenuFromCache(auth.session.restaurantId);
-  if (!cached && !isRedisConfigured()) {
+  if (!cached) {
     const warmed = await refreshMenuCacheFromDb(auth.session.restaurantId);
     if (warmed) cached = await getMenuFromCache(auth.session.restaurantId);
   }

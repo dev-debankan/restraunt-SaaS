@@ -35,11 +35,23 @@ export async function POST(
   }
 
   const nowIso = new Date().toISOString();
-  await (admin as any)
+  const { data: rejected, error: rejErr } = await (admin as any)
     .from('table_sessions')
-    .update({ status: 'rejected', closed_by: auth.staff.user_id, closed_at: nowIso })
+    .update({
+      status: 'rejected',
+      closed_reason: 'rejected',
+      closed_by: auth.staff.user_id,
+      closed_at: nowIso,
+    })
     .eq('id', session.id)
-    .eq('restaurant_id', auth.staff.restaurant_id!);
+    .eq('restaurant_id', auth.staff.restaurant_id!)
+    .eq('status', 'pending_acceptance')
+    .select('id')
+    .single();
+
+  if (rejErr || !rejected) {
+    return NextResponse.json({ error: 'Only pending table requests can be rejected.' }, { status: 409 });
+  }
 
   await (admin as any)
     .from('orders')

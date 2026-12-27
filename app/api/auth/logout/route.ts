@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { createServerSupabase } from '@/lib/supabase/server';
-import { getCurrentStaff } from '@/lib/server/auth';
+import { getCurrentStaff, STAFF_SESSION_START_COOKIE } from '@/lib/server/auth';
 import { logAudit } from '@/lib/server/audit';
 
 export async function POST(req: Request) {
@@ -20,5 +20,7 @@ export async function POST(req: Request) {
     });
   }
 
-  return NextResponse.json({ ok: true });
+  const res = NextResponse.json({ ok: true });
+  res.cookies.delete(STAFF_SESSION_START_COOKIE);
+  return res;
 }

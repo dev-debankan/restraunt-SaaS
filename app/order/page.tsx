@@ -1,6 +1,6 @@
 import { getCustomerSession } from '@/lib/server/auth';
 import { deriveSessionChannel } from '@/lib/server/crypto';
-import { getMenuFromCache, isRedisConfigured } from '@/lib/server/redis';
+import { getMenuFromCache } from '@/lib/server/redis';
 import { refreshMenuCacheFromDb } from '@/lib/server/menu-sync';
 import { CustomerOrderClient } from '@/components/CustomerOrderClient';
 
@@ -17,8 +17,8 @@ export default async function OrderPage({
   if (!session) {
     const state = sp.state || reason || 'missing';
     const message =
-      state === 'closed'
-        ? 'This table session has ended. Scan the QR code on the table to start a new order.'
+      state === 'closed' || state === 'closed_table' || state === 'idle_expired'
+        ? 'Ask staff to open this table.'
         : state === 'rejected'
           ? 'This table request was declined by staff. Please speak with your server.'
           : state === 'rotated' || state === 'invalid'
@@ -37,9 +37,9 @@ export default async function OrderPage({
     );
   }
 
-  // Customers read menu strictly from Redis cache. In local dev without Redis, warm the shared in-memory cache from the last synced DB menu if cold.
+  // Read Redis cache first; if flushed or Redis is down, rebuild from the database and continue.
   let cachedMenu = await getMenuFromCache(session.restaurantId);
-  if (!cachedMenu && !isRedisConfigured()) {
+  if (!cachedMenu) {
     const warmed = await refreshMenuCacheFromDb(session.restaurantId);
     if (warmed) cachedMenu = await getMenuFromCache(session.restaurantId);
   }

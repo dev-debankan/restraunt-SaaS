@@ -44,15 +44,23 @@ export function sanitizeSheetRange(value: unknown): string {
   return SHEET_RANGE_RE.test(trimmed) ? trimmed : 'Sheet1!A:H';
 }
 
+const PRIVATE_HOST_RE =
+  /^(?:localhost|127\.|10\.|192\.168\.|169\.254\.|172\.(?:1[6-9]|2\d|3[01])\.|0\.|\[::1\]|::1)/i;
+
 export function isSafeImageUrl(value: string, allowDataImage = false): boolean {
   const trimmed = value.trim();
-  if (!trimmed) return false;
+  if (!trimmed || trimmed.length > 500) return false;
   if (allowDataImage && trimmed.length <= 280_000 && SAFE_DATA_IMAGE_RE.test(trimmed)) {
     return true;
   }
   try {
     const parsed = new URL(trimmed);
-    return parsed.protocol === 'https:';
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    if (PRIVATE_HOST_RE.test(parsed.hostname)) return false;
+    if (/\.svg$/i.test(parsed.pathname)) return false;
+    if (/\s/.test(trimmed)) return false;
+    return parsed.hostname.includes('.');
   } catch {
     return false;
   }

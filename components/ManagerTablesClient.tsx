@@ -1,15 +1,35 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import Link from 'next/link';
 import { QrCode } from './QrCode';
 
 interface TableRow {
   id: string;
   label: string;
-  qr_token: string;
   qr_token_rotated_at: string;
   is_active: boolean;
+  accepts_scans: boolean;
+  qr_token?: string;
+}
+
+const SESSION_QR_KEY = 'issued_table_qr_tokens';
+
+function loadSessionTokens(): Record<string, string> {
+  try {
+    const raw = window.sessionStorage.getItem(SESSION_QR_KEY);
+    return raw ? (JSON.parse(raw) as Record<string, string>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveSessionTokens(map: Record<string, string>) {
+  try {
+    window.sessionStorage.setItem(SESSION_QR_KEY, JSON.stringify(map));
+  } catch {
+    // Ignore storage errors.
+  }
 }
 
 export function ManagerTablesClient({
@@ -20,10 +40,23 @@ export function ManagerTablesClient({
   appOrigin: string;
 }) {
   const [tables, setTables] = useState<TableRow[]>(initialTables);
+  const [freshTokens, setFreshTokens] = useState<Record<string, string>>({});
   const [newLabel, setNewLabel] = useState('');
   const [busyId, setBusyId] = useState<string | null>(null);
   const [message, setMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setFreshTokens(loadSessionTokens());
+  }, []);
+
+  function rememberToken(id: string, token: string) {
+    setFreshTokens((prev) => {
+      const next = { ...prev, [id]: token };
+      saveSessionTokens(next);
+      return next;
+    });
+  }
 
   async function refresh() {
     const res = await fetch('/api/manager/tables', { cache: 'no-store' });
@@ -45,11 +78,12 @@ export function ManagerTablesClient({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ label: newLabel.trim() }),
       });
-      const json = (await res.json()) as { error?: string };
+      const json = (await res.json()) as { error?: string; table?: TableRow };
       if (!res.ok) setError(json.error || 'Could not add table.');
       else {
+        if (json.table?.qr_token) rememberToken(json.table.id, json.table.qr_token);
         setNewLabel('');
-        setMessage('Table added with a fresh random QR token.');
+        setMessage('Table added. Print or save this QR now — only its SHA-256 hash is stored in the database.');
       }
       await refresh();
     } finally {
@@ -67,9 +101,12 @@ export function ManagerTablesClient({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const json = (await res.json()) as { error?: string };
+      const json = (await res.json()) as { error?: string; table?: TableRow };
       if (!res.ok) setError(json.error || 'Update failed.');
-      else setMessage(doneMsg);
+      else {
+        if (json.table?.qr_token) rememberToken(json.table.id, json.table.qr_token);
+        setMessage(doneMsg);
+      }
       await refresh();
     } finally {
       setBusyId(null);
@@ -82,7 +119,7 @@ export function ManagerTablesClient({
         <div>
           <h1 className="text-2xl font-semibold text-stone-900">Tables and QR codes</h1>
           <p className="mt-1 text-sm text-stone-600">
-            Every table uses a random 256-bit token. Rotating a QR invalidates old links immediately.
+            Only the SHA-256 hash of each QR token is stored in the database. Rotate to issue a new printable QR.
           </p>
         </div>
         <Link
@@ -125,23 +162,26 @@ export function ManagerTablesClient({
 
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {tables.map((t) => {
-          const url = `${appOrigin}/t/${t.qr_token}`;
+          const token = freshTokens[t.id];
+          const url = token ? `${appOrigin}/t/${token}` : null;
           return (
             <div key={t.id} className="rounded-xl border border-stone-200 bg-white p-4">
               <div className="flex items-center justify-between gap-2">
                 <h2 className="text-lg font-semibold text-stone-900">{t.label}</h2>
                 <span className="rounded bg-stone-100 px-2 py-0.5 text-xs text-stone-700">
-                  {t.is_active ? 'Active' : 'Disabled'}
+                  {!t.is_active ? 'Disabled' : t.accepts_scans ? 'Open' : 'Closed'}
                 </span>
               </div>
 
               <div className="mt-3 flex justify-center">
-                <QrCode value={url} size={156} label={`QR code for table ${t.label}`} />
+                {url ? (
+                  <QrCode value={url} size={156} label={`QR code for table ${t.label}`} />
+                ) : (
+                  <div className="flex h-[156px] w-[156px] items-center justify-center rounded-lg border border-dashed border-stone-300 bg-stone-50 p-3 text-center text-xs text-stone-600">
+                    Token stored hashed. Rotate QR to print a new code.
+                  </div>
+                )}
               </div>
-
-              <p className="mt-3 truncate rounded bg-stone-50 px-2 py-1.5 font-mono text-[11px] text-stone-600">
-                /t/{t.qr_token.slice(0, 12)}…
-              </p>
 
               <div className="mt-3 grid grid-cols-2 gap-2">
                 <button
@@ -160,23 +200,39 @@ export function ManagerTablesClient({
                   onClick={() =>
                     updateTable(
                       t.id,
-                      { is_active: !t.is_active },
-                      `${t.label} ${t.is_active ? 'disabled' : 'enabled'}.`
+                      { accepts_scans: !t.accepts_scans },
+                      `${t.label} ${t.accepts_scans ? 'closed to new scans' : 'opened for scanning'}.`
                     )
                   }
                   className="min-h-10 rounded-lg border border-stone-300 px-2 text-xs font-medium text-stone-900 hover:bg-stone-50 disabled:opacity-50"
                 >
-                  {t.is_active ? 'Disable' : 'Enable'}
+                  {t.accepts_scans ? 'Close table QR' : 'Open table'}
                 </button>
               </div>
-              <a
-                href={url}
-                target="_blank"
-                rel="noopener noreferrer"
-                className="mt-2 block text-center text-xs font-medium text-[var(--accent)] hover:underline"
+              <button
+                type="button"
+                disabled={busyId === t.id}
+                onClick={() =>
+                  updateTable(
+                    t.id,
+                    { is_active: !t.is_active },
+                    `${t.label} ${t.is_active ? 'disabled' : 'enabled'}.`
+                  )
+                }
+                className="mt-2 min-h-9 w-full rounded-lg border border-stone-200 px-2 text-xs text-stone-700 hover:bg-stone-50 disabled:opacity-50"
               >
-                Test table link
-              </a>
+                {t.is_active ? 'Disable table' : 'Enable table'}
+              </button>
+              {url ? (
+                <a
+                  href={url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="mt-2 block text-center text-xs font-medium text-[var(--accent)] hover:underline"
+                >
+                  Test table link
+                </a>
+              ) : null}
             </div>
           );
         })}

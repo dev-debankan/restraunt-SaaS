@@ -190,12 +190,22 @@ test('Live T1/T2: 2 restaurants x 4 roles RLS isolation + server route checks + 
 
     const { data: tableA } = await admin
       .from('tables')
-      .insert({ restaurant_id: rA.id, label: 'T1', qr_token: tokenA })
+      .insert({
+        restaurant_id: rA.id,
+        label: 'T1',
+        qr_token_hash: crypto.createHash('sha256').update(tokenA).digest('hex'),
+        accepts_scans: true,
+      })
       .select()
       .single();
     const { data: tableB } = await admin
       .from('tables')
-      .insert({ restaurant_id: rB.id, label: 'T1', qr_token: tokenB })
+      .insert({
+        restaurant_id: rB.id,
+        label: 'T1',
+        qr_token_hash: crypto.createHash('sha256').update(tokenB).digest('hex'),
+        accepts_scans: true,
+      })
       .select()
       .single();
 
@@ -390,7 +400,9 @@ test('Live T1/T2: 2 restaurants x 4 roles RLS isolation + server route checks + 
       // managerA calling admin routes -> 403
       assert.equal((await apiFetch('/api/admin/restaurants', { cookie: mgrACookie })).status, 403);
 
-      // managerA with temporary password MUST be blocked from API routes -> 403
+      // managerA with temporary password MUST be blocked from both RLS direct reads AND API routes
+      const { data: tempOrders } = await tempManagerA.client.from('orders').select('id').eq('id', orderA.id);
+      assert.equal(tempOrders?.length ?? 0, 0, 'temp-password manager must be blocked by RLS');
       assert.equal((await apiFetch('/api/manager/tables', { cookie: tempMgrACookie })).status, 403);
 
       // managerA cross-restaurant mutations against rB -> 404 (no mutation)
@@ -435,7 +447,7 @@ test('Live T1/T2: 2 restaurants x 4 roles RLS isolation + server route checks + 
       const crossOrd = await apiFetch('/api/customer/orders', {
         method: 'POST',
         cookie: custACookie,
-        body: { items: [{ id: menuB.id, quantity: 1 }] },
+        body: { items: [{ id: menuB.id, quantity: 1 }], idempotencyKey: `crossord-${tag}` },
       });
       assert.equal(crossOrd.status, 409);
 

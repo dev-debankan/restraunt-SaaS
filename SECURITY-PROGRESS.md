@@ -1,11 +1,11 @@
 # Security Progress
 - Step 1: Done (audit only, no code changes)
-- Step 2: Done (RLS check, service-key/route check, temp-password 403, 2-rest/4-role tests pass; apply 0002 SQL to live DB)
-- Step 3: Pending (hash tables.qr_token, 4h idle expiry, accept-before-order)
-- Step 4: Pending (qty 1-20, 30 items, 10 open orders, order cap, idempotency key)
-- Step 5: Pending (login lockout, 2FA, role session TTL, CSRF, HSTS/CSP/CORS, strict schemas)
-- Step 6: Pending (1000 rows/5MB, HTML strip, half-menu hold, background sync, Redis prefix/TTL/fallback)
-- Step 7: Pending (soft-delete orders, login/fail audit, backup/restore, secret + vuln scan)
-- Step 8: Pending (attack pass T1-T10)
-- Step 9: Pending (go-live checklist)
-- Open High: apply 0002_step2_rls_hardening.sql to live DB; T3 qr_token hash/4h idle/accept-first; T4/T9 limits/idempotency; T6 sync limits/HTML strip/half-menu hold; T7 Redis prefix/TTL/fallback; T8 2FA/lockout/TTL/CSP/HSTS/CSRF; T10 soft-delete/backup/login audit.
+- Step 2: Done (0002 applied; RLS + service-key + live 2-rest/4-role + temp-pw RLS 5/5 pass)
+- Step 3: Done (0003 applied; hashed qr_token, accept-first, 4h idle, closed QR msg, 30/m; 4/4 pass)
+- Step 4: Done (0004 applied; DB pricing, limits, idempotency, atomic status/pay confirm; 4/4 pass)
+- Step 5: Done (HSTS/CSP, CSRF 403, lockout 5/15m, TTL 12h/8h/2h, 2FA /mfa, breached-pw; 6/6 pass)
+- Step 6: Done (1000 rows/5MB/60s, HTML strip, 80/40/2dec, half-menu hold, Redis prefix+TTL+DB fallback; 4/4 pass)
+- Step 7: Done (0006 soft-delete, secret scan 107 files, generic errors, BACKUP.md, npm audit 0 high; 4/4 pass)
+- Step 8: Done (live T1-T10 attack pass: 0 attacks succeeded)
+- Step 9: Done (build passed; see go-live checklist for prod ops items)
+- Open ops: apply 0005 + 0006 SQL to live DB; rotate shared keys/passwords; enroll super_admin TOTP MFA; configure Upstash Redis + backups + spending caps + HTTPS domain.

@@ -13,7 +13,7 @@ export default async function ManagerMenuPage() {
   const [restaurantRes, itemsRes, logsRes, cachedMenu] = await Promise.all([
     (admin as any)
       .from('restaurants')
-      .select('sheet_url, sheet_range, last_menu_sync_at, last_menu_sync_status, menu_version')
+      .select('sheet_url, sheet_range, last_menu_sync_at, last_menu_sync_status, menu_version, pending_menu_approval')
       .eq('id', restaurantId)
       .single(),
     (admin as any)

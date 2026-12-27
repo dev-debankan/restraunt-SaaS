@@ -1,9 +1,15 @@
-import { NextResponse } from 'next/server';
+import { after, NextResponse } from 'next/server';
 import { createAdminSupabase } from '@/lib/supabase/admin';
 import { requireStaff } from '@/lib/server/auth';
 import { enforceRateLimit } from '@/lib/server/rate-limit';
 import { getMenuFromCache, isRedisConfigured } from '@/lib/server/redis';
-import { refreshMenuCacheFromDb, syncRestaurantMenu } from '@/lib/server/menu-sync';
+import {
+  approveHeldMenu,
+  refreshMenuCacheFromDb,
+  syncRestaurantMenu,
+} from '@/lib/server/menu-sync';
+
+const ALLOWED_ACTIONS = new Set(['sync', 'warm_cache', 'approve_held', 'discard_held']);
 
 export async function GET(req: Request) {
   const auth = await requireStaff(['manager']);
@@ -17,7 +23,7 @@ export async function GET(req: Request) {
   const [restaurantRes, itemsRes, logsRes, cachedMenu] = await Promise.all([
     (admin as any)
       .from('restaurants')
-      .select('sheet_url, sheet_range, last_menu_sync_at, last_menu_sync_status, menu_version')
+      .select('sheet_url, sheet_range, last_menu_sync_at, last_menu_sync_status, menu_version, pending_menu_approval')
       .eq('id', restaurantId)
       .single(),
     (admin as any)
@@ -53,13 +59,24 @@ export async function GET(req: Request) {
 export async function POST(req: Request) {
   const auth = await requireStaff(['manager']);
   if ('response' in auth) return auth.response;
-  const limited = await enforceRateLimit(req, 'mgr_menu_sync', 6, 60, auth.staff.user_id);
-  if (limited) return limited;
 
   const restaurantId = auth.staff.restaurant_id!;
-  const body = (await req.json().catch(() => ({}))) as { action?: string };
+  const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
+  }
+  const allowedKeys = new Set(['action']);
+  for (const k of Object.keys(body)) {
+    if (!allowedKeys.has(k)) {
+      return NextResponse.json({ error: 'Unknown field in request.' }, { status: 400 });
+    }
+  }
+  const action = typeof body.action === 'string' ? body.action : 'sync';
+  if (!ALLOWED_ACTIONS.has(action)) {
+    return NextResponse.json({ error: 'Invalid action.' }, { status: 400 });
+  }
 
-  if (body.action === 'warm_cache') {
+  if (action === 'warm_cache') {
     const ok = await refreshMenuCacheFromDb(restaurantId);
     if (!ok) {
       return NextResponse.json(
@@ -70,18 +87,46 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: true, message: 'Menu cache refreshed from last good menu.' });
   }
 
-  try {
-    const result = await syncRestaurantMenu({
+  if (action === 'approve_held') {
+    try {
+      const result = await approveHeldMenu({
+        restaurantId,
+        triggeredBy: auth.staff.user_id,
+        actorRole: 'manager',
+        req,
+      });
+      return NextResponse.json(result);
+    } catch {
+      return NextResponse.json({ error: 'No held menu waiting for approval.' }, { status: 400 });
+    }
+  }
+
+  if (action === 'discard_held') {
+    const admin = createAdminSupabase();
+    await (admin as any)
+      .from('restaurants')
+      .update({ pending_menu_approval: null })
+      .eq('id', restaurantId);
+    return NextResponse.json({ ok: true, message: 'Held menu discarded. Last good menu remains live.' });
+  }
+
+  // Spec: sheet sync once per minute per restaurant, running in the background.
+  const limited = await enforceRateLimit(req, 'menu_sync', 1, 60, restaurantId);
+  if (limited) return limited;
+
+  after(() =>
+    syncRestaurantMenu({
       restaurantId,
       triggeredBy: auth.staff.user_id,
       actorRole: 'manager',
       req,
-    });
-    return NextResponse.json(result, { status: result.status === 'failed' ? 422 : 200 });
-  } catch (err) {
-    return NextResponse.json(
-      { error: err instanceof Error ? err.message : 'Menu sync failed.' },
-      { status: 500 }
-    );
-  }
+    }).catch(() => {
+      // Errors are recorded in menu_sync_logs by syncRestaurantMenu.
+    })
+  );
+
+  return NextResponse.json(
+    { queued: true, message: 'Menu sync started in the background. Refresh in a few seconds.' },
+    { status: 202 }
+  );
 }

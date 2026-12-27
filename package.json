@@ -6,8 +6,8 @@
   "scripts": {
     "dev": "next dev",
     "check:rls": "node scripts/check-rls.mjs",
-    "check:secrets": "node scripts/check-service-key.mjs",
-    "build": "node scripts/check-rls.mjs && node scripts/check-service-key.mjs && next build",
+    "check:secrets": "node scripts/check-service-key.mjs && node scripts/scan-secrets.mjs",
+    "build": "node scripts/check-rls.mjs && node scripts/check-service-key.mjs && node scripts/scan-secrets.mjs && next build",
     "start": "next start"
   },
   "keywords": [],

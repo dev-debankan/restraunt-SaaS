@@ -22,13 +22,22 @@ export async function PATCH(
     return NextResponse.json({ error: 'Invalid order id.' }, { status: 400 });
   }
 
-  const body = (await req.json().catch(() => null)) as {
-    status?: unknown;
-    reason?: unknown;
-  } | null;
+  const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
+  }
+  const allowedKeys = new Set(['status', 'reason']);
+  for (const k of Object.keys(body)) {
+    if (!allowedKeys.has(k)) {
+      return NextResponse.json({ error: 'Unknown field in request.' }, { status: 400 });
+    }
+  }
 
-  if (!body || typeof body.status !== 'string' || !ORDER_STATUSES.includes(body.status as OrderStatus)) {
+  if (typeof body.status !== 'string' || !ORDER_STATUSES.includes(body.status as OrderStatus)) {
     return NextResponse.json({ error: 'Invalid order status.' }, { status: 400 });
+  }
+  if (body.reason !== undefined && typeof body.reason !== 'string') {
+    return NextResponse.json({ error: 'Cancel reason must be text.' }, { status: 400 });
   }
 
   const nextStatus = body.status as OrderStatus;

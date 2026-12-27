@@ -1,28 +1,45 @@
 import { NextResponse } from 'next/server';
 import { createAdminSupabase } from '@/lib/supabase/admin';
-import { requireActiveCustomerSession } from '@/lib/server/auth';
+import { requireActiveCustomerSession, touchCustomerSession } from '@/lib/server/auth';
 import { enforceRateLimit } from '@/lib/server/rate-limit';
 import { logAudit } from '@/lib/server/audit';
 import { broadcastSessionUpdate } from '@/lib/server/realtime';
 import type { PaymentMethod } from '@/lib/types';
 
 const ALLOWED_METHODS: PaymentMethod[] = ['qr', 'counter', 'table'];
+const ALLOWED_BODY_KEYS = new Set(['method', 'referenceNote']);
 
 export async function POST(req: Request) {
   const auth = await requireActiveCustomerSession();
   if ('response' in auth) return auth.response;
 
   const { session } = auth;
+  if (session.status !== 'active') {
+    return NextResponse.json(
+      { error: 'Ask staff to accept your table before paying.' },
+      { status: 403 }
+    );
+  }
   const limited = await enforceRateLimit(req, 'customer_payment', 10, 60, session.sessionId);
   if (limited) return limited;
+  void touchCustomerSession(session.sessionId);
 
-  const body = (await req.json().catch(() => null)) as {
-    method?: unknown;
-    referenceNote?: unknown;
-  } | null;
+  const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
+  }
+  const allowedKeys = ALLOWED_BODY_KEYS;
+  for (const k of Object.keys(body)) {
+    if (!allowedKeys.has(k)) {
+      return NextResponse.json({ error: 'Unknown field in request.' }, { status: 400 });
+    }
+  }
 
-  if (!body || typeof body.method !== 'string' || !ALLOWED_METHODS.includes(body.method as PaymentMethod)) {
+  if (typeof body.method !== 'string' || !ALLOWED_METHODS.includes(body.method as PaymentMethod)) {
     return NextResponse.json({ error: 'Choose pay by QR, at counter, or at table.' }, { status: 400 });
+  }
+  if (body.referenceNote !== undefined && typeof body.referenceNote !== 'string') {
+    return NextResponse.json({ error: 'Reference note must be text.' }, { status: 400 });
   }
   const method = body.method as PaymentMethod;
   const referenceNote =
@@ -83,6 +100,12 @@ export async function POST(req: Request) {
     .select('id, method, status, amount_paise, reference_note, created_at')
     .single();
 
+  if (error?.code === '23505') {
+    return NextResponse.json(
+      { error: 'A payment request is already being processed. Please refresh.' },
+      { status: 409 }
+    );
+  }
   if (error || !payment) {
     return NextResponse.json({ error: 'Could not submit payment request.' }, { status: 500 });
   }

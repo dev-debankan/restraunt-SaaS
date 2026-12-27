@@ -9,7 +9,7 @@ export type TableSessionStatus = 'pending_acceptance' | 'active' | 'rejected' | 
 
 export type PlanType = 'one_time' | 'monthly';
 
-export type MenuSyncStatus = 'never' | 'ok' | 'partial' | 'failed';
+export type MenuSyncStatus = 'never' | 'ok' | 'partial' | 'held' | 'failed';
 
 export interface StaffProfile {
   user_id: string;

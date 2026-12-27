@@ -7,6 +7,11 @@ import {
   sanitizeSpreadsheetCell,
 } from '../validate';
 
+export const MAX_SHEET_BYTES = 5 * 1024 * 1024; // 5 MB
+export const MAX_SHEET_ROWS = 1000;
+export const SHEET_TIMEOUT_MS = 60_000; // 60 seconds
+const PRICE_RE = /^\d+(?:\.\d{1,2})?$/;
+
 export interface ParsedMenuRow {
   category: string;
   name: string;
@@ -16,6 +21,43 @@ export interface ParsedMenuRow {
   imageUrl: string | null;
   isAvailable: boolean;
   sortOrder: number;
+}
+
+export function stripHtmlAndControl(input: unknown): string {
+  return String(input ?? '')
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<style[\s\S]*?<\/style>/gi, '')
+    .replace(/<[^>]*>/g, '')
+    .replace(/[\x00-\x08\x0B\x0C\x0E-\x1F\x7F]/g, '')
+    .trim();
+}
+
+async function readBoundedText(res: Response, maxBytes: number): Promise<string> {
+  const lenHeader = res.headers.get('content-length');
+  if (lenHeader && Number(lenHeader) > maxBytes) {
+    throw new Error('Sheet file exceeds the 5 MB limit.');
+  }
+  const reader = res.body?.getReader();
+  if (!reader) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > maxBytes) {
+      throw new Error('Sheet file exceeds the 5 MB limit.');
+    }
+    return text;
+  }
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new Error('Sheet file exceeds the 5 MB limit.');
+    }
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 function base64UrlEncode(input: string | Buffer): string {
@@ -51,7 +93,7 @@ async function getGoogleAccessToken(scope: string): Promise<string | null> {
       grant_type: 'urn:ietf:params:oauth:grant-type:jwt-bearer',
       assertion: `${unsigned}.${signature}`,
     }),
-    signal: AbortSignal.timeout(8000),
+    signal: AbortSignal.timeout(15_000),
   });
   if (!res.ok) {
     throw new Error(`Google OAuth token failed (${res.status})`);
@@ -86,6 +128,9 @@ function parseCsv(text: string): string[][] {
       if (ch === '\r' && text[i + 1] === '\n') i++;
       row.push(field);
       rows.push(row);
+      if (rows.length > MAX_SHEET_ROWS + 1) {
+        throw new Error(`Sheet exceeds the maximum of ${MAX_SHEET_ROWS} rows.`);
+      }
       row = [];
       field = '';
     } else {
@@ -117,14 +162,19 @@ export async function fetchSheetRows(sheetUrl: string, range: string): Promise<s
       {
         headers: { Authorization: `Bearer ${accessToken}` },
         cache: 'no-store',
-        signal: AbortSignal.timeout(10000),
+        signal: AbortSignal.timeout(SHEET_TIMEOUT_MS),
       }
     );
     if (!res.ok) {
       throw new Error(`Google Sheets API error (${res.status}). Check read access.`);
     }
-    const json = (await res.json()) as { values?: string[][] };
-    return json.values ?? [];
+    const text = await readBoundedText(res, MAX_SHEET_BYTES);
+    const json = JSON.parse(text) as { values?: string[][] };
+    const values = json.values ?? [];
+    if (values.length > MAX_SHEET_ROWS + 1) {
+      throw new Error(`Sheet exceeds the maximum of ${MAX_SHEET_ROWS} rows.`);
+    }
+    return values;
   }
 
   // 2) Read-only Google Sheets API key
@@ -132,13 +182,18 @@ export async function fetchSheetRows(sheetUrl: string, range: string): Promise<s
   if (apiKey) {
     const res = await fetch(
       `https://sheets.googleapis.com/v4/spreadsheets/${sheetId}/values/${encodedRange}?key=${encodeURIComponent(apiKey)}`,
-      { cache: 'no-store', signal: AbortSignal.timeout(10000) }
+      { cache: 'no-store', signal: AbortSignal.timeout(SHEET_TIMEOUT_MS) }
     );
     if (!res.ok) {
       throw new Error(`Google Sheets API error (${res.status}). Verify sheet sharing and API key.`);
     }
-    const json = (await res.json()) as { values?: string[][] };
-    return json.values ?? [];
+    const text = await readBoundedText(res, MAX_SHEET_BYTES);
+    const json = JSON.parse(text) as { values?: string[][] };
+    const values = json.values ?? [];
+    if (values.length > MAX_SHEET_ROWS + 1) {
+      throw new Error(`Sheet exceeds the maximum of ${MAX_SHEET_ROWS} rows.`);
+    }
+    return values;
   }
 
   // 3) Public view-only sheet CSV export fallback
@@ -146,12 +201,12 @@ export async function fetchSheetRows(sheetUrl: string, range: string): Promise<s
   const csvUrl = `https://docs.google.com/spreadsheets/d/${sheetId}/gviz/tq?tqx=out:csv&sheet=${encodeURIComponent(tabName)}`;
   const res = await fetch(csvUrl, {
     cache: 'no-store',
-    signal: AbortSignal.timeout(10000),
+    signal: AbortSignal.timeout(SHEET_TIMEOUT_MS),
   });
   if (!res.ok) {
     throw new Error(`Could not fetch sheet (${res.status}). Share the sheet as view-only or configure Google Sheets API.`);
   }
-  const csvText = await res.text();
+  const csvText = await readBoundedText(res, MAX_SHEET_BYTES);
   if (csvText.trimStart().startsWith('<!DOCTYPE html')) {
     throw new Error('Sheet is not publicly viewable. Configure Google Sheets API credentials or set link to view-only.');
   }
@@ -159,7 +214,7 @@ export async function fetchSheetRows(sheetUrl: string, range: string): Promise<s
 }
 
 function parseBool(raw: string, defaultValue: boolean): boolean | null {
-  const v = raw.trim().toLowerCase();
+  const v = stripHtmlAndControl(raw).toLowerCase();
   if (!v) return defaultValue;
   if (['true', 'yes', 'y', '1', 'veg'].includes(v)) return true;
   if (['false', 'no', 'n', '0', 'non-veg', 'nonveg'].includes(v)) return false;
@@ -178,17 +233,25 @@ export function validateMenuSheetRows(rows: string[][]): {
       totalDataRows: 0,
     };
   }
+  if (rows.length - 1 > MAX_SHEET_ROWS) {
+    return {
+      valid: [],
+      badRows: [{ row: 1, reason: `Sheet exceeds maximum of ${MAX_SHEET_ROWS} data rows.` }],
+      totalDataRows: rows.length - 1,
+    };
+  }
 
-  const headers = rows[0].map((h) => h.trim().toLowerCase().replace(/\s+/g, '_'));
+  // Exact required column names — renamed headers fail cleanly so bad sheets cannot mis-map prices.
+  const headers = rows[0].map((h) => stripHtmlAndControl(h).toLowerCase().replace(/\s+/g, '_'));
   const idx = {
-    category: headers.findIndex((h) => ['category', 'section', 'group'].includes(h)),
-    name: headers.findIndex((h) => ['name', 'item', 'item_name', 'dish'].includes(h)),
-    description: headers.findIndex((h) => ['description', 'desc', 'details'].includes(h)),
-    price: headers.findIndex((h) => ['price', 'rate', 'amount', 'price_inr'].includes(h)),
-    veg: headers.findIndex((h) => ['veg', 'is_veg', 'vegetarian', 'diet'].includes(h)),
-    imageUrl: headers.findIndex((h) => ['image_url', 'image', 'photo', 'photo_url'].includes(h)),
-    available: headers.findIndex((h) => ['available', 'is_available', 'in_stock'].includes(h)),
-    sortOrder: headers.findIndex((h) => ['sort_order', 'sort', 'order'].includes(h)),
+    category: headers.indexOf('category'),
+    name: headers.indexOf('name'),
+    description: headers.indexOf('description'),
+    price: headers.indexOf('price'),
+    veg: headers.indexOf('veg'),
+    imageUrl: headers.indexOf('image_url'),
+    available: headers.indexOf('available'),
+    sortOrder: headers.indexOf('sort_order'),
   };
 
   if (idx.category === -1 || idx.name === -1 || idx.price === -1) {
@@ -197,7 +260,7 @@ export function validateMenuSheetRows(rows: string[][]): {
       badRows: [
         {
           row: 1,
-          reason: 'Header row must include category, name, and price columns.',
+          reason: 'Header row must include exact columns: category, name, and price.',
         },
       ],
       totalDataRows: Math.max(0, rows.length - 1),
@@ -212,68 +275,78 @@ export function validateMenuSheetRows(rows: string[][]): {
   for (let i = 1; i < rows.length; i++) {
     const r = rows[i] ?? [];
     const sheetRowNum = i + 1;
-    const allEmpty = r.every((cell) => String(cell ?? '').trim() === '');
+    const allEmpty = r.every((cell) => stripHtmlAndControl(cell) === '');
     if (allEmpty) continue;
     totalDataRows++;
 
-    const category = String(r[idx.category] ?? '').trim();
-    const name = String(r[idx.name] ?? '').trim();
-    const description = idx.description >= 0 ? String(r[idx.description] ?? '').trim() : '';
-    const rawPrice = String(r[idx.price] ?? '').trim().replace(/[₹,\s]/g, '');
-    const rawVeg = idx.veg >= 0 ? String(r[idx.veg] ?? '').trim() : '';
-    const rawImg = idx.imageUrl >= 0 ? String(r[idx.imageUrl] ?? '').trim() : '';
-    const rawAvail = idx.available >= 0 ? String(r[idx.available] ?? '').trim() : '';
-    const rawSort = idx.sortOrder >= 0 ? String(r[idx.sortOrder] ?? '').trim() : '';
+    const category = stripHtmlAndControl(r[idx.category]);
+    const name = stripHtmlAndControl(r[idx.name]);
+    const description = idx.description >= 0 ? stripHtmlAndControl(r[idx.description]) : '';
+    const rawPrice = stripHtmlAndControl(r[idx.price]).replace(/[₹,\s]/g, '');
+    const rawVeg = idx.veg >= 0 ? stripHtmlAndControl(r[idx.veg]) : '';
+    const rawImg = idx.imageUrl >= 0 ? stripHtmlAndControl(r[idx.imageUrl]) : '';
+    const rawAvail = idx.available >= 0 ? stripHtmlAndControl(r[idx.available]) : '';
+    const rawSort = idx.sortOrder >= 0 ? stripHtmlAndControl(r[idx.sortOrder]) : '';
 
-    if (!category || category.length > 60) {
-      badRows.push({ row: sheetRowNum, reason: 'Category is required (max 60 characters).', raw: name || category });
+    if (!category || category.length > 40) {
+      badRows.push({ row: sheetRowNum, reason: 'Category is required (plain text, max 40 characters).' });
       continue;
     }
-    if (!name || name.length > 120) {
-      badRows.push({ row: sheetRowNum, reason: 'Item name is required (max 120 characters).', raw: category });
+    if (!name || name.length > 80) {
+      badRows.push({ row: sheetRowNum, reason: 'Item name is required (plain text, max 80 characters).' });
       continue;
     }
     if (description.length > 400) {
-      badRows.push({ row: sheetRowNum, reason: 'Description exceeds 400 characters.', raw: name });
+      badRows.push({ row: sheetRowNum, reason: 'Description exceeds 400 characters.' });
       continue;
     }
 
+    if (!PRICE_RE.test(rawPrice)) {
+      badRows.push({
+        row: sheetRowNum,
+        reason: 'Price must be a positive number with at most 2 decimals.',
+      });
+      continue;
+    }
     const priceNum = Number(rawPrice);
-    if (!rawPrice || !Number.isFinite(priceNum) || priceNum <= 0 || priceNum > 100000) {
-      badRows.push({ row: sheetRowNum, reason: 'Price must be a positive number up to 100000.', raw: `${name}: ${rawPrice}` });
+    if (!Number.isFinite(priceNum) || priceNum <= 0 || priceNum > 100000) {
+      badRows.push({ row: sheetRowNum, reason: 'Price must be greater than 0 and up to 100000.' });
       continue;
     }
 
     const isVeg = parseBool(rawVeg, true);
     if (isVeg === null) {
-      badRows.push({ row: sheetRowNum, reason: 'Veg column must be yes/no, true/false, veg/non-veg, or 1/0.', raw: name });
+      badRows.push({ row: sheetRowNum, reason: 'Veg column must be yes/no, true/false, veg/non-veg, or 1/0.' });
       continue;
     }
 
     const isAvailable = parseBool(rawAvail, true);
     if (isAvailable === null) {
-      badRows.push({ row: sheetRowNum, reason: 'Available column must be yes/no, true/false, or 1/0.', raw: name });
+      badRows.push({ row: sheetRowNum, reason: 'Available column must be yes/no, true/false, or 1/0.' });
       continue;
     }
 
     let imageUrl: string | null = null;
     if (rawImg) {
       if (!isSafeImageUrl(rawImg, false)) {
-        badRows.push({ row: sheetRowNum, reason: 'Image URL must be a valid https:// URL.', raw: name });
+        badRows.push({
+          row: sheetRowNum,
+          reason: 'Image URL must be a valid https:// normal image link (no http, localhost, or SVG).',
+        });
         continue;
       }
       imageUrl = rawImg;
     }
 
     const sortOrder = rawSort ? Number.parseInt(rawSort, 10) : totalDataRows;
-    if (!Number.isFinite(sortOrder)) {
-      badRows.push({ row: sheetRowNum, reason: 'Sort order must be an integer.', raw: name });
+    if (!Number.isFinite(sortOrder) || !/^-?\d+$/.test(rawSort || '0')) {
+      badRows.push({ row: sheetRowNum, reason: 'Sort order must be an integer.' });
       continue;
     }
 
     const key = `${category.toLowerCase()}::${name.toLowerCase()}`;
     if (seen.has(key)) {
-      badRows.push({ row: sheetRowNum, reason: 'Duplicate item name in the same category.', raw: `${category} / ${name}` });
+      badRows.push({ row: sheetRowNum, reason: 'Duplicate item name in the same category.' });
       continue;
     }
     seen.add(key);
@@ -302,7 +375,7 @@ export async function exportRowsToGoogleSheet(params: {
   );
   if (!accessToken) {
     throw new Error(
-      'Google service account credentials (GOOGLE_SERVICE_ACCOUNT_EMAIL and GOOGLE_PRIVATE_KEY) are required to create a Google Sheet.'
+      'Google service account credentials are required to create a Google Sheet.'
     );
   }
 
@@ -316,7 +389,7 @@ export async function exportRowsToGoogleSheet(params: {
       properties: { title: params.title.slice(0, 100) },
       sheets: params.sheets.map((s) => ({ properties: { title: s.name.slice(0, 40) } })),
     }),
-    signal: AbortSignal.timeout(12000),
+    signal: AbortSignal.timeout(15_000),
   });
   if (!createRes.ok) {
     throw new Error(`Failed to create spreadsheet (${createRes.status})`);
@@ -343,7 +416,7 @@ export async function exportRowsToGoogleSheet(params: {
         valueInputOption: 'USER_ENTERED',
         data,
       }),
-      signal: AbortSignal.timeout(12000),
+      signal: AbortSignal.timeout(15_000),
     }
   );
   if (!updateRes.ok) {

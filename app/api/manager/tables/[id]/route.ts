@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { createAdminSupabase } from '@/lib/supabase/admin';
 import { requireStaff } from '@/lib/server/auth';
 import { enforceRateLimit } from '@/lib/server/rate-limit';
-import { generateOpaqueToken } from '@/lib/server/crypto';
+import { generateOpaqueToken, sha256Hex } from '@/lib/server/crypto';
 import { isValidUuid } from '@/lib/validate';
 import { logAudit } from '@/lib/server/audit';
 
@@ -20,13 +20,15 @@ export async function PATCH(
     return NextResponse.json({ error: 'Invalid table id.' }, { status: 400 });
   }
 
-  const body = (await req.json().catch(() => null)) as {
-    label?: unknown;
-    is_active?: unknown;
-    rotate?: unknown;
-  } | null;
-  if (!body) {
+  const body = (await req.json().catch(() => null)) as Record<string, unknown> | null;
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
     return NextResponse.json({ error: 'Invalid request body.' }, { status: 400 });
+  }
+  const allowedKeys = new Set(['label', 'is_active', 'accepts_scans', 'rotate']);
+  for (const k of Object.keys(body)) {
+    if (!allowedKeys.has(k)) {
+      return NextResponse.json({ error: 'Unknown field in request.' }, { status: 400 });
+    }
   }
 
   const patch: Record<string, unknown> = {};
@@ -40,9 +42,16 @@ export async function PATCH(
   if (typeof body.is_active === 'boolean') {
     patch.is_active = body.is_active;
   }
+  if (typeof body.accepts_scans === 'boolean') {
+    patch.accepts_scans = body.accepts_scans;
+  }
+
+  let newRawToken: string | null = null;
   if (body.rotate === true) {
-    patch.qr_token = generateOpaqueToken(32);
+    newRawToken = generateOpaqueToken(32);
+    patch.qr_token_hash = sha256Hex(newRawToken);
     patch.qr_token_rotated_at = new Date().toISOString();
+    patch.accepts_scans = true;
   }
 
   if (Object.keys(patch).length === 0) {
@@ -55,7 +64,7 @@ export async function PATCH(
     .update(patch)
     .eq('id', id)
     .eq('restaurant_id', auth.staff.restaurant_id!)
-    .select('id, label, qr_token, qr_token_rotated_at, is_active')
+    .select('id, label, qr_token_rotated_at, is_active, accepts_scans')
     .single();
 
   if (error || !table) {
@@ -69,9 +78,11 @@ export async function PATCH(
     action: body.rotate === true ? 'table_qr_rotated' : 'table_updated',
     entityType: 'table',
     entityId: table.id,
-    metadata: { rotated: body.rotate === true, is_active: table.is_active },
+    metadata: { rotated: body.rotate === true, is_active: table.is_active, accepts_scans: table.accepts_scans },
     req,
   });
 
-  return NextResponse.json({ table });
+  return NextResponse.json({
+    table: newRawToken ? { ...table, qr_token: newRawToken } : table,
+  });
 }
