@@ -1,0 +1,11 @@
+# Security Progress
+- Step 1: Done (audit only, no code changes)
+- Step 2: Done (RLS check, service-key/route check, temp-password 403, 2-rest/4-role tests pass; apply 0002 SQL to live DB)
+- Step 3: Pending (hash tables.qr_token, 4h idle expiry, accept-before-order)
+- Step 4: Pending (qty 1-20, 30 items, 10 open orders, order cap, idempotency key)
+- Step 5: Pending (login lockout, 2FA, role session TTL, CSRF, HSTS/CSP/CORS, strict schemas)
+- Step 6: Pending (1000 rows/5MB, HTML strip, half-menu hold, background sync, Redis prefix/TTL/fallback)
+- Step 7: Pending (soft-delete orders, login/fail audit, backup/restore, secret + vuln scan)
+- Step 8: Pending (attack pass T1-T10)
+- Step 9: Pending (go-live checklist)
+- Open High: apply 0002_step2_rls_hardening.sql to live DB; T3 qr_token hash/4h idle/accept-first; T4/T9 limits/idempotency; T6 sync limits/HTML strip/half-menu hold; T7 Redis prefix/TTL/fallback; T8 2FA/lockout/TTL/CSP/HSTS/CSRF; T10 soft-delete/backup/login audit.
